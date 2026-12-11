@@ -504,7 +504,7 @@
                         var (valid, user, _) = await AuthService.ValidateTokenAsync(token);
                         if (valid && user != null)
                         {
-                            SessionState.SetUser(user);
+                            SessionState.SetUser(user, token);
                         }
                     }
                 }
@@ -595,27 +595,7 @@
     /// </summary>
     private async Task HandleSignOut()
     {
-        // WHAT: Revokes the session server-side, purges the browser's copy of the token, and clears the circuit.
-        // WHY:  Clearing browser storage alone leaves the credential itself valid for the rest of its
-        //       eight-hour lifetime, so a token captured before sign-out would still open the API.
-        // HOW:  Reads the token, tombstones it in the authoritative registry, invokes
-        //       window.weaverClearSession, calls SessionState.SignOut(), and navigates to /login.
-        string? token = await TryReadSessionTokenAsync();
-        if (token != null)
-        {
-            SessionActivity.Revoke(token);
-        }
-
-        try
-        {
-            await JS.InvokeVoidAsync("weaverClearSession");
-        }
-        catch (Exception)
-        {
-            // Disconnected circuit or unit test environment
-        }
-
-        SessionState.SignOut();
+        await SessionState.SignOutBrowserAsync(JS, SessionActivity);
         Navigation.NavigateTo("/login");
     }
 

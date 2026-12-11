@@ -1791,7 +1791,7 @@ Returns the identity, role and access gate of the currently authenticated caller
 ---
 
 ### `POST /api/auth/logout`
-Terminates the interactive session by clearing the `weaver_session` cookie and revoking the active session token in `IServerSessionActivityTracker`.
+Terminates the interactive session by clearing the `weaver_session` cookie and revoking the active session token in `IServerSessionActivityTracker`. Both browser sign-out controls revoke the token issued to that circuit and clear the tab’s stored session. The server expires the HttpOnly cookie when it belongs to the session being ended. Other independently issued sessions remain active.
 
 * **Method**: `POST`
 * **Response Status**: `200 OK`

@@ -1,3 +1,4 @@
+using Microsoft.JSInterop;
 using NanoWeaverHrt.Caching;
 using NanoWeaverHrt.Events;
 using NanoWeaverHrt.Events.Models;
@@ -145,8 +146,10 @@ public sealed class UserSessionState
     /// Sets the active authenticated user and notifies state change listeners.
     /// </summary>
     /// <param name="user">The authenticated user account.</param>
-    public void SetUser(UserAccount? user)
+    /// <param name="sessionToken">The bearer token issued to or restored by this circuit.</param>
+    public void SetUser(UserAccount? user, string? sessionToken = null)
     {
+        _sessionToken = sessionToken;
         CurrentUser = user;
         LastActivityUtc = DateTimeOffset.UtcNow;
 
@@ -176,6 +179,7 @@ public sealed class UserSessionState
     public void SignOut()
     {
         UserAccount? prevUser = CurrentUser;
+        _sessionToken = null;
         CurrentUser = null;
         DisplayMode = UiDisplayMode.Simple;
 
@@ -225,5 +229,40 @@ public sealed class UserSessionState
         // HOW:  Assigns DisplayMode and invokes NotifyStateChanged.
         DisplayMode = displayMode;
         NotifyStateChanged();
+    }
+
+    /// <summary>
+    /// The issued token for this circuit, retained so sign-out can revoke it even if browser interop fails.
+    /// </summary>
+    private string? _sessionToken;
+
+    /// <summary>
+    /// Ends the current browser session and clears its circuit identity.
+    /// </summary>
+    /// <param name="js">Browser interop used to expire the HttpOnly cookie and clear browser storage.</param>
+    /// <param name="sessions">The authoritative per-token session registry.</param>
+    /// <returns>A task that completes once the current session is signed out.</returns>
+    public async Task SignOutBrowserAsync(IJSRuntime js, IServerSessionActivityTracker sessions)
+    {
+        // WHAT: End the browser session identified when this circuit signed in or restored its identity.
+        // WHY:  A different tab may have signed in independently, and JavaScript cannot clear HttpOnly cookies.
+        // HOW:  Ask the logout endpoint to expire the matching cookie, then revoke locally even if the browser disconnected.
+        string? token = _sessionToken;
+        try
+        {
+            await js.InvokeVoidAsync("weaverEndBrowserSession", token);
+        }
+        catch (JSException)
+        {
+            // The browser may have disconnected or the logout request may have failed.
+        }
+        finally
+        {
+            if (token != null)
+            {
+                sessions.Revoke(token);
+            }
+            SignOut();
+        }
     }
 }

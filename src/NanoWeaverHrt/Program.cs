@@ -1922,8 +1922,11 @@ public class Program
             // WHAT: Terminates the interactive session and revokes server-side session activity.
             // WHY:  Ensures both server-side session tracking and client-side session cookies are invalidated.
             // HOW:  Delegates to RevokeActiveRequestSession and deletes the weaver_session cookie.
-            RevokeActiveRequestSession(context, sessionTracker);
-            context.Response.Cookies.Delete("weaver_session");
+            string? revokedToken = RevokeActiveRequestSession(context, sessionTracker);
+            if (context.Request.Cookies["weaver_session"] == revokedToken)
+            {
+                context.Response.Cookies.Delete("weaver_session");
+            }
             return Results.Ok(new { message = "Successfully signed out." });
         })
         .WithName("Logout")
@@ -8012,7 +8015,8 @@ public class Program
     /// </summary>
     /// <param name="context">The active HTTP context.</param>
     /// <param name="sessionTracker">The server-side session activity tracker.</param>
-    internal static void RevokeActiveRequestSession(HttpContext context, IServerSessionActivityTracker sessionTracker)
+    /// <returns>The selected session token, or null if the request carries none.</returns>
+    internal static string? RevokeActiveRequestSession(HttpContext context, IServerSessionActivityTracker sessionTracker)
     {
         // WHAT: Extracts active token from Authorization header or weaver_session cookie and revokes it.
         // WHY:  Ensures tokens are immediately unusable after logout even prior to cryptographic expiration.
@@ -8032,6 +8036,8 @@ public class Program
         {
             sessionTracker.Revoke(token);
         }
+
+        return token;
     }
 
     /// <summary>

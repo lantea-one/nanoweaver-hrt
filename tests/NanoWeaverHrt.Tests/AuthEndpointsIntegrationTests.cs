@@ -810,15 +810,20 @@ public sealed class AuthEndpointsIntegrationTests : IClassFixture<WebApplication
         await userRepo.CreateUserAsync(user);
         string token = authService.GenerateBearerToken(user);
 
+        string otherSession = authService.GenerateBearerToken(user);
+        sessionTracker.RecordActivity(otherSession);
         sessionTracker.RecordActivity(token);
         Assert.True(sessionTracker.IsSessionActive(token));
 
         using HttpRequestMessage req = new(HttpMethod.Post, "/api/auth/logout");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        req.Headers.Add("Cookie", $"weaver_session={otherSession}");
         HttpResponseMessage res = await _client.SendAsync(req);
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
 
         Assert.False(sessionTracker.IsSessionActive(token));
+        Assert.True(sessionTracker.IsSessionActive(otherSession));
+        Assert.False(res.Headers.Contains("Set-Cookie"));
     }
 
     /// <summary>

@@ -40,6 +40,7 @@ public sealed class LoginComponentTests : BunitContext
         // HOW:  Adds UserSessionState as a singleton into bUnit's service container.
         JSInterop.Mode = JSRuntimeMode.Loose;
         Services.AddSingleton<UserSessionState>();
+        Services.AddSingleton<IServerSessionActivityTracker>(new ServerSessionActivityTracker());
     }
 
     /// <summary>
@@ -245,11 +246,11 @@ public sealed class LoginComponentTests : BunitContext
     {
         // WHAT: Tests already-authenticated UI and user-triggered sign-out.
         // WHY:  Signed-in users visiting /login must see their status and be able to sign out.
-        // HOW:  Pre-populates UserSessionState, renders Login, clicks Sign Out, and verifies weaverClearSession.
+        // HOW:  Pre-populates UserSessionState, renders Login, clicks Sign Out, and verifies weaverEndBrowserSession.
         UserSessionState session = Services.GetRequiredService<UserSessionState>();
-        session.SetUser(_testUser);
+        session.SetUser(_testUser, "this-session");
 
-        JSInterop.SetupVoid("weaverClearSession").SetVoidResult();
+        JSInterop.SetupVoid("weaverEndBrowserSession", "this-session").SetVoidResult();
 
         IRenderedComponent<Login> cut = Render<Login>();
 
@@ -260,15 +261,18 @@ public sealed class LoginComponentTests : BunitContext
         var signOutBtn = cut.Find("button.btn-outline");
         await signOutBtn.ClickAsync(new MouseEventArgs());
 
-        JSInterop.VerifyInvoke("weaverClearSession");
+        JSInterop.VerifyInvoke("weaverEndBrowserSession");
         Assert.False(session.IsAuthenticated);
+        var tracker = Services.GetRequiredService<IServerSessionActivityTracker>();
+        Assert.False(tracker.IsSessionActive("this-session"));
+        Assert.True(tracker.IsSessionActive("other-session"));
 
         NavigationManager nav = Services.GetRequiredService<NavigationManager>();
         Assert.Equal("http://localhost/login", nav.Uri);
     }
 
     /// <summary>
-    /// Verifies that when weaverClearSession throws an exception during sign-out, the component handles it
+    /// Verifies that when weaverEndBrowserSession throws an exception during sign-out, the component handles it
     /// gracefully and still clears UserSessionState and navigates to /login.
     /// </summary>
     [Fact]
@@ -276,11 +280,11 @@ public sealed class LoginComponentTests : BunitContext
     {
         // WHAT: Tests sign-out resilience when browser interop throws.
         // WHY:  Server-side session teardown must succeed even if client-side storage cleanup encounters an error.
-        // HOW:  Configures weaverClearSession to throw a JSException, clicks Sign Out, and asserts sign-out.
+        // HOW:  Configures weaverEndBrowserSession to throw a JSException, clicks Sign Out, and asserts sign-out.
         UserSessionState session = Services.GetRequiredService<UserSessionState>();
-        session.SetUser(_testUser);
+        session.SetUser(_testUser, "this-session");
 
-        JSInterop.SetupVoid("weaverClearSession")
+        JSInterop.SetupVoid("weaverEndBrowserSession", "this-session")
             .SetException(new JSException("Browser storage quota error."));
 
         IRenderedComponent<Login> cut = Render<Login>();
@@ -288,6 +292,9 @@ public sealed class LoginComponentTests : BunitContext
         await signOutBtn.ClickAsync(new MouseEventArgs());
 
         Assert.False(session.IsAuthenticated);
+        var tracker = Services.GetRequiredService<IServerSessionActivityTracker>();
+        Assert.False(tracker.IsSessionActive("this-session"));
+        Assert.True(tracker.IsSessionActive("other-session"));
         NavigationManager nav = Services.GetRequiredService<NavigationManager>();
         Assert.Equal("http://localhost/login", nav.Uri);
     }
