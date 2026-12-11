@@ -1283,17 +1283,32 @@ public class Program
         .WithDescription("Lists active, expired, and redeemed peering tokens used for federating remote UI sessions.")
         .Produces<IReadOnlyList<ShareKeyRecord>>(StatusCodes.Status200OK);
 
-        app.MapPost("/api/share-keys/create", async (CreateShareKeyRequest req, IConfigurationRepository repo, CancellationToken ct) =>
+        app.MapPost("/api/share-keys/create", async (CreateShareKeyRequest req, IConfigurationRepository repo, HttpContext context, CancellationToken ct) =>
         {
-            TimeSpan lifetime = ParseExpirationWindow(req.ExpirationWindow, req.LifetimeHours);
-            ShareKeyRecord record = await repo.CreateShareKeyAsync(req.Label, lifetime, req.Permissions ?? "FullCollaborator", ct);
-            return Results.Ok(record);
+            if (req.UnrecognizedFields is not null || req.HasNullWindowWithoutHours)
+            {
+                return SecureProblemResult(context, StatusCodes.Status400BadRequest,
+                    "Use supported share-key request fields and supply lifetimeHours or a non-null expirationWindow when specifying a lifetime.");
+            }
+
+            try
+            {
+                TimeSpan lifetime = ParseExpirationWindow(req.ExpirationWindow, req.LifetimeHours);
+                ShareKeyRecord record = await repo.CreateShareKeyAsync(req.Label, lifetime, req.Permissions ?? "FullCollaborator", ct);
+                return Results.Ok(record);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return SecureProblemResult(context, StatusCodes.Status400BadRequest,
+                    "Use a positive lifetimeHours or a supported expirationWindow. The invitation expiry must fit in a UTC timestamp.");
+            }
         })
         .WithName("CreateShareKey")
         .WithTags("Sovereign Peering")
         .WithSummary("Generates a single-use collaborative share key and persists it to the database.")
         .WithDescription("Creates a cryptographically random single-use token (nanoweaver_hrt_...) with configurable duration.")
-        .Produces<ShareKeyRecord>(StatusCodes.Status200OK);
+        .Produces<ShareKeyRecord>(StatusCodes.Status200OK)
+        .Produces<SecureProblemDetails>(StatusCodes.Status400BadRequest, "application/problem+json");
 
         app.MapPost("/api/share-keys/redeem", async (RedeemShareKeyRequest req, IConfigurationRepository repo, HttpContext http, CancellationToken ct) =>
         {
@@ -6976,30 +6991,39 @@ public class Program
     }
 
     /// <summary>
-    /// Parses an expiration window string or falls back to lifetime hours.
-    /// Supports standard duration windows: '1h', '4h', '24h', '7d', '1m', '1y', and 'never'.
+    /// Parses a named or numeric expiration window, using the configured hours when the window is absent.
     /// </summary>
-    /// <param name="window">Expiration window code (e.g. '1m', '1y', 'never').</param>
-    /// <param name="fallbackHours">Numeric fallback hours if window string is not provided.</param>
-    /// <returns>A TimeSpan representing the expiration duration.</returns>
+    /// <param name="window">A named window or a positive whole number of hours.</param>
+    /// <param name="fallbackHours">Positive whole hours applied when the window is absent.</param>
+    /// <returns>The requested invitation lifetime.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A supplied duration is unsupported or exceeds the UTC timestamp range.</exception>
     public static TimeSpan ParseExpirationWindow(string? window, int fallbackHours = 24)
     {
-        if (string.IsNullOrWhiteSpace(window))
+        // WHAT: Bound both numeric inputs before converting to ticks.
+        // WHY:  Unknown durations or unrepresentable UTC expiries must never issue a longer invitation.
+        // HOW:  Validate explicit hours independently, then apply the named window when one was supplied.
+        long maximumHours = (DateTime.MaxValue.Ticks - DateTime.UtcNow.Ticks) / TimeSpan.TicksPerHour;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(fallbackHours);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((long)fallbackHours, maximumHours);
+        if (window is null)
         {
-            return TimeSpan.FromHours(fallbackHours > 0 ? fallbackHours : 24);
+            return TimeSpan.FromHours(fallbackHours);
         }
 
-        return window.Trim().ToLowerInvariant() switch
+        int hours = window.Trim().ToLowerInvariant() switch
         {
-            "1h" => TimeSpan.FromHours(1),
-            "4h" => TimeSpan.FromHours(4),
-            "24h" => TimeSpan.FromHours(24),
-            "7d" => TimeSpan.FromDays(7),
-            "1m" or "30d" => TimeSpan.FromDays(30),
-            "1y" or "365d" => TimeSpan.FromDays(365),
-            "never" or "infinite" => TimeSpan.FromDays(36525), // 100 years
-            _ => int.TryParse(window, out int parsedHours) ? TimeSpan.FromHours(parsedHours) : TimeSpan.FromHours(fallbackHours > 0 ? fallbackHours : 24)
+            "1h" => 1,
+            "4h" => 4,
+            "24h" => 24,
+            "7d" => 7 * 24,
+            "1m" or "30d" => 30 * 24,
+            "1y" or "365d" => 365 * 24,
+            "never" or "infinite" => 36525 * 24,
+            _ => int.TryParse(window, out int parsedHours) ? parsedHours : throw new ArgumentOutOfRangeException(nameof(window))
         };
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(hours);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((long)hours, maximumHours);
+        return TimeSpan.FromHours(hours);
     }
 
     /// <summary>
@@ -8324,14 +8348,26 @@ public sealed record CreateShareKeyRequest : IExamplesProvider<CreateShareKeyReq
     /// </summary>
     [Description("Expiration lifetime in hours.")]
     [JsonPropertyName("lifetimeHours")]
-    public int LifetimeHours { get; init; } = 24;
+    public int LifetimeHours
+    {
+        get => _suppliedHours ?? 24;
+        init => _suppliedHours = value;
+    }
 
     /// <summary>
     /// Named expiration window ('1h', '4h', '24h', '7d', '1m', '1y', 'never').
     /// </summary>
     [Description("Named expiration window ('1h', '4h', '24h', '7d', '1m', '1y', 'never').")]
     [JsonPropertyName("expirationWindow")]
-    public string? ExpirationWindow { get; init; }
+    public string? ExpirationWindow
+    {
+        get => _expirationWindow;
+        init
+        {
+            _expirationWindow = value;
+            _windowSupplied = true;
+        }
+    }
 
     /// <summary>
     /// Permission scope granted (e.g., 'FullCollaborator', 'ReadOnlyTelemetry').
@@ -8347,10 +8383,29 @@ public sealed record CreateShareKeyRequest : IExamplesProvider<CreateShareKeyReq
     public CreateShareKeyRequest GetExamples() => new()
     {
         Label = "BioFoundry Partner Node",
-        LifetimeHours = 48,
-        ExpirationWindow = "48h",
+        LifetimeHours = 1,
         Permissions = "FullCollaborator"
     };
+
+    /// <summary>
+    /// Captures unrecognized JSON members so an unsupported lifetime cannot silently select the default.
+    /// </summary>
+    /// <remarks>The JSON reader initializes this dictionary only when it encounters an unmapped member.</remarks>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? UnrecognizedFields { get; init; }
+
+    /// <summary>Records the caller's explicit hours so omission can be distinguished from the default.</summary>
+    private readonly int? _suppliedHours;
+
+    /// <summary>Stores the optional named or numeric window provided by the caller.</summary>
+    private readonly string? _expirationWindow;
+
+    /// <summary>Records whether the caller supplied the window property, including a JSON null.</summary>
+    private readonly bool _windowSupplied;
+
+    /// <summary>Indicates a null window with no explicit lifetime to use in its place.</summary>
+    /// <remarks>The SDK may send a null window alongside valid numeric hours.</remarks>
+    internal bool HasNullWindowWithoutHours => _windowSupplied && ExpirationWindow is null && _suppliedHours is null;
 }
 
 /// <summary>

@@ -348,7 +348,9 @@ Lists all active and consumed single-use cryptographic share keys.
 ---
 
 ### `POST /api/share-keys/create`
-Issues a new single-use cryptographic share key with a configurable expiration window.
+Issues a new single-use cryptographic share key with a configurable expiration window. Set `lifetimeHours` to a whole number of hours, or use a named `expirationWindow` such as `"4h"`. A supplied window takes precedence over valid hours. Supported window values are `1h`, `4h`, `24h`, `7d`, `1m` (30 days), `30d`, `1y` (365 days), `365d`, `never` (alias `infinite`), and positive whole hours expressed as a string. When both durations are omitted, the invitation lasts 24 hours. A null `expirationWindow` requires an explicit `lifetimeHours` value.
+
+The server returns HTTP 400 and creates no invitation for unknown fields (including `lifetime`), unsupported windows, nonpositive hours, or an expiry beyond the UTC timestamp range.
 
 * **Method**: `POST`
 * **Request Headers**: `Content-Type: application/json`
@@ -356,17 +358,17 @@ Issues a new single-use cryptographic share key with a configurable expiration w
   ```json
   {
     "label": "Lab Beta Collab Key",
-    "lifetime": "24:00:00"
+    "lifetimeHours": 1
   }
   ```
 * **Response Status**: `200 OK`
-* **Response Payload**:
+* **Response excerpt**:
   ```json
   {
-    "token": "nanoweaver_hrt_a7f92b41d08e5c1234b6e7890abcdef1234567890abcdef1234567890abcdef1",
+    "keyToken": "nanoweaver_hrt_a7f92b41d08e5c1234b6e7890abcdef1234567890abcdef1234567890abcdef1",
     "label": "Lab Beta Collab Key",
     "createdAtUtc": "2026-10-20T20:00:00Z",
-    "expiresAtUtc": "2026-10-21T20:00:00Z",
+    "expiresAtUtc": "2026-10-20T21:00:00Z",
     "isConsumed": false
   }
   ```
