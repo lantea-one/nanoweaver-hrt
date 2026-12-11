@@ -225,7 +225,7 @@ Both are persisted as mode `0600` files in a dedicated `node-keys` directory tha
 
 Consequences worth stating plainly:
 * Each node's keys are unique to that node, so a session token minted by one node is rejected by any other node, and one node cannot decrypt another node's patient data.
-* A node's key material is as sensitive as the patient database itself and must be backed up with it, with permissions preserved.
+* Back up the complete key directory with the database, preserving permissions and erasure history. The [backup and restore guide](getting-started.md#node-key-material-generated-on-first-launch) lists the effective paths, files and recovery checks.
 * Patient data written by a release that predated per-node provisioning is re-encrypted under the node's own key automatically on the first start after the upgrade; it is read once with the superseded key, rewritten with the new one, and no operator ever handles a secret.
 
 ### Role-Based Access Control (RBAC) & Transport Boundaries

@@ -14,12 +14,14 @@
 #   WEAVER_UID, WEAVER_GID, WEAVER_VIDEO_GID and WEAVER_RENDER_GID (see example.env).
 #
 # NODE KEY MATERIAL (generated on first launch, nothing to configure):
-#   On its first start the parser generates four secret files and stores them in
+#   As its services initialize, the parser stores its default node secrets in
 #   ./simulations/node-keys/ as mode 0600 files owned by the compose user:
 #     token_signing.key           signs login tokens, so they cannot be forged
 #     phi_master.key              encrypts patient profile and DNA data at rest
 #     node_signing_mldsa65.key    signs the FDA 21 CFR Part 11 audit ledger
 #     dataset_signing_ed25519.key signs exported dataset manifests
+#     pseudonymization-hmac.key   preserves stable subject pseudonyms
+#   Also preserve subject_erasures.journal when present.
 #   All are git-ignored and must never be committed or shared. Include that directory
 #   in your backups: losing token_signing.key signs everybody out, while losing
 #   phi_master.key makes already-encrypted patient data unrecoverable.
