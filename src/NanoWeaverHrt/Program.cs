@@ -910,6 +910,7 @@ public class Program
         .WithSummary("Triggers the zero-allocation parser on a specific trajectory file and returns performance metrics.")
         .WithDescription("Streams coordinates via PipeReader and evaluates SIMD throughput with zero heap allocations.")
         .Produces(StatusCodes.Status200OK)
+        .Produces<SecureProblemDetails>(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound);
 
         // ---------------------------------------------------------------------
@@ -970,6 +971,7 @@ public class Program
         .WithSummary("Converts a raw trajectory stream to a columnar Apache Parquet file using DuckDB and SIMD intrinsics.")
         .WithDescription("Ingests ASCII or binary trajectory frames and serializes columnar coordinate batches into an Apache Parquet file.")
         .Produces(StatusCodes.Status200OK)
+        .Produces<SecureProblemDetails>(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound);
 
         // ---------------------------------------------------------------------

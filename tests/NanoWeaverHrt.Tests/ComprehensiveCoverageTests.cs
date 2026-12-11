@@ -1,5 +1,3 @@
-using System.Buffers;
-using System.Buffers.Binary;
 using System.IO.Compression;
 using System.IO.Pipelines;
 using System.Net;
@@ -7,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using DuckDB.NET.Data;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -309,7 +308,7 @@ public sealed class ComprehensiveCoverageTests : IClassFixture<WebApplicationFac
     /// Tests header corruption and format name in <see cref="DcdPipeReader"/>.
     /// </summary>
     [Fact]
-    public async Task DcdPipeReader_CorruptedHeaderYieldsZeroFrames()
+    public async Task DcdPipeReader_RejectsCorruptedHeader()
     {
         DcdPipeReader parser = new();
         Assert.Equal("DCD", parser.FormatName);
@@ -320,11 +319,11 @@ public sealed class ComprehensiveCoverageTests : IClassFixture<WebApplicationFac
         PipeReader reader = PipeReader.Create(ms);
 
         int frameCount = 0;
-        await parser.ParseAsync(reader, (idx, coords) =>
+        await Assert.ThrowsAsync<FormatException>(() => parser.ParseAsync(reader, (idx, coords) =>
         {
             frameCount++;
             return ValueTask.CompletedTask;
-        });
+        }));
 
         Assert.Equal(0, frameCount);
     }
@@ -504,240 +503,6 @@ public sealed class ComprehensiveCoverageTests : IClassFixture<WebApplicationFac
         byte[] input = Encoding.UTF8.GetBytes("                        42.500");
         ReadOnlySpan<byte> trimmed = SimdCoordinateParser.TrimStartWhitespaceSimd(input);
         Assert.Equal("42.500", Encoding.UTF8.GetString(trimmed));
-    }
-
-    /// <summary>
-    /// Verifies edge cases and error handling branches in <see cref="DcdPipeReader"/>,
-    /// including corrupted magic signatures, mismatched Fortran record markers, and unit cell blocks.
-    /// </summary>
-    [Fact]
-    public async Task DcdPipeReader_CorruptedHeaderAndUnitCellBranches()
-    {
-        // WHAT: Tests header validation failures when the DCD magic signature or trailing markers are invalid.
-        // WHY:  Guarantees robust error boundaries without unhandled exceptions or state-machine leaks.
-        // HOW:  Feeds specially crafted byte sequences into TryParseHeader and ParseAsync.
-
-        // 1. Empty buffer (TryReadLittleEndian returns false on line 172)
-        ReadOnlySequence<byte> emptySeq = new(Array.Empty<byte>());
-        SequenceReader<byte> emptyReader = new(emptySeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref emptyReader, out _, out _));
-
-        // 2. Record length < 84 (recordLength < 84 evaluates true on line 172)
-        byte[] shortRecord = new byte[4];
-        BinaryPrimitives.WriteInt32LittleEndian(shortRecord, 50);
-        ReadOnlySequence<byte> shortRecordSeq = new(shortRecord);
-        SequenceReader<byte> shortRecordReader = new(shortRecordSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref shortRecordReader, out _, out _));
-
-        // 3. Buffer truncated before magic (TryCopyTo magic returns false on line 178)
-        byte[] truncMagic = new byte[6];
-        BinaryPrimitives.WriteInt32LittleEndian(truncMagic.AsSpan(0, 4), 84);
-        ReadOnlySequence<byte> truncMagicSeq = new(truncMagic);
-        SequenceReader<byte> truncMagicReader = new(truncMagicSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref truncMagicReader, out _, out _));
-
-        // 4. Corrupted signature: Fortran record length 84, but signature is "ABCD" instead of "CORD"
-        byte[] badMagic = new byte[104];
-        BinaryPrimitives.WriteInt32LittleEndian(badMagic.AsSpan(0, 4), 84);
-        "ABCD"u8.CopyTo(badMagic.AsSpan(4, 4));
-        ReadOnlySequence<byte> badSeq = new(badMagic);
-        SequenceReader<byte> badReader = new(badSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref badReader, out _, out _));
-
-        // 5. Buffer truncated before header ints (TryCopyTo headerInts returns false on line 188)
-        byte[] truncHeaderInts = new byte[20];
-        BinaryPrimitives.WriteInt32LittleEndian(truncHeaderInts.AsSpan(0, 4), 84);
-        "CORD"u8.CopyTo(truncHeaderInts.AsSpan(4, 4));
-        ReadOnlySequence<byte> truncHeaderSeq = new(truncHeaderInts);
-        SequenceReader<byte> truncHeaderReader = new(truncHeaderSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref truncHeaderReader, out _, out _));
-
-        // 6. Missing trailing record marker (TryReadLittleEndian trailing returns false on line 196)
-        byte[] noTrailing = new byte[84];
-        BinaryPrimitives.WriteInt32LittleEndian(noTrailing.AsSpan(0, 4), 84);
-        "CORD"u8.CopyTo(noTrailing.AsSpan(4, 4));
-        ReadOnlySequence<byte> noTrailingSeq = new(noTrailing);
-        SequenceReader<byte> noTrailingReader = new(noTrailingSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref noTrailingReader, out _, out _));
-
-        // 7. Mismatched trailing record length: leading 84, signature "CORD", but trailing marker is 999
-        byte[] badTrailing = new byte[88];
-        BinaryPrimitives.WriteInt32LittleEndian(badTrailing.AsSpan(0, 4), 84);
-        "CORD"u8.CopyTo(badTrailing.AsSpan(4, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(badTrailing.AsSpan(84, 4), 999);
-        ReadOnlySequence<byte> badTrailingSeq = new(badTrailing);
-        SequenceReader<byte> badTrailingReader = new(badTrailingSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref badTrailingReader, out _, out _));
-
-        // 8. Truncated before titleLength (line 202)
-        byte[] noTitleLen = new byte[88];
-        BinaryPrimitives.WriteInt32LittleEndian(noTitleLen.AsSpan(0, 4), 84);
-        "CORD"u8.CopyTo(noTitleLen.AsSpan(4, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(noTitleLen.AsSpan(84, 4), 84);
-        ReadOnlySequence<byte> noTitleLenSeq = new(noTitleLen);
-        SequenceReader<byte> noTitleLenReader = new(noTitleLenSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref noTitleLenReader, out _, out _));
-
-        // 9. Truncated before trailing title marker (line 204)
-        byte[] noTitleEnd = new byte[96];
-        BinaryPrimitives.WriteInt32LittleEndian(noTitleEnd.AsSpan(0, 4), 84);
-        "CORD"u8.CopyTo(noTitleEnd.AsSpan(4, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(noTitleEnd.AsSpan(84, 4), 84);
-        BinaryPrimitives.WriteInt32LittleEndian(noTitleEnd.AsSpan(88, 4), 4);
-        "TEST"u8.CopyTo(noTitleEnd.AsSpan(92, 4));
-        ReadOnlySequence<byte> noTitleEndSeq = new(noTitleEnd);
-        SequenceReader<byte> noTitleEndReader = new(noTitleEndSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref noTitleEndReader, out _, out _));
-
-        // 10. Truncated before natomRecordLength (line 207 part 1)
-        byte[] validToTitle = new byte[100];
-        BinaryPrimitives.WriteInt32LittleEndian(validToTitle.AsSpan(0, 4), 84);
-        "CORD"u8.CopyTo(validToTitle.AsSpan(4, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(validToTitle.AsSpan(84, 4), 84);
-        BinaryPrimitives.WriteInt32LittleEndian(validToTitle.AsSpan(88, 4), 4);
-        "TEST"u8.CopyTo(validToTitle.AsSpan(92, 4));
-        BinaryPrimitives.WriteInt32LittleEndian(validToTitle.AsSpan(96, 4), 4);
-        ReadOnlySequence<byte> validToTitleSeq = new(validToTitle);
-        SequenceReader<byte> validToTitleReader = new(validToTitleSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref validToTitleReader, out _, out _));
-
-        // 11. natomRecordLength != 4 (line 207 part 2)
-        byte[] badNatomLen = new byte[112];
-        validToTitle.CopyTo(badNatomLen, 0);
-        BinaryPrimitives.WriteInt32LittleEndian(badNatomLen.AsSpan(100, 4), 8); // != 4
-        ReadOnlySequence<byte> badNatomLenSeq = new(badNatomLen);
-        SequenceReader<byte> badNatomLenReader = new(badNatomLenSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref badNatomLenReader, out _, out _));
-
-        // 12. Truncated before atomCount (line 208 part 1)
-        byte[] noAtomCount = new byte[104];
-        validToTitle.CopyTo(noAtomCount, 0);
-        BinaryPrimitives.WriteInt32LittleEndian(noAtomCount.AsSpan(100, 4), 4);
-        ReadOnlySequence<byte> noAtomCountSeq = new(noAtomCount);
-        SequenceReader<byte> noAtomCountReader = new(noAtomCountSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref noAtomCountReader, out _, out _));
-
-        // 13. atomCount <= 0 (line 208 part 2)
-        byte[] zeroAtomCount = new byte[112];
-        validToTitle.CopyTo(zeroAtomCount, 0);
-        BinaryPrimitives.WriteInt32LittleEndian(zeroAtomCount.AsSpan(100, 4), 4);
-        BinaryPrimitives.WriteInt32LittleEndian(zeroAtomCount.AsSpan(104, 4), 0); // <= 0
-        BinaryPrimitives.WriteInt32LittleEndian(zeroAtomCount.AsSpan(108, 4), 4);
-        ReadOnlySequence<byte> zeroAtomCountSeq = new(zeroAtomCount);
-        SequenceReader<byte> zeroAtomCountReader = new(zeroAtomCountSeq);
-        Assert.False(DcdPipeReader.TryParseHeader(ref zeroAtomCountReader, out _, out _));
-
-        // 14. Mismatched trailing natom marker (!= 4)
-        byte[] badTrailingNatom = new byte[112];
-        validToTitle.CopyTo(badTrailingNatom, 0);
-        BinaryPrimitives.WriteInt32LittleEndian(badTrailingNatom.AsSpan(100, 4), 4);
-        BinaryPrimitives.WriteInt32LittleEndian(badTrailingNatom.AsSpan(104, 4), 2);
-        BinaryPrimitives.WriteInt32LittleEndian(badTrailingNatom.AsSpan(108, 4), 8); // != 4
-        ReadOnlySequence<byte> badTrailingNatomSeq = new(badTrailingNatom);
-        Assert.Throws<InvalidDataException>(() =>
-        {
-            SequenceReader<byte> reader = new(badTrailingNatomSeq);
-            DcdPipeReader.TryParseHeader(ref reader, out _, out _);
-        });
-
-        // 14b. Invalid DCD title block length (< 0 and > 65536)
-        byte[] negTitleLen = new byte[100];
-        validToTitle.CopyTo(negTitleLen, 0);
-        BinaryPrimitives.WriteInt32LittleEndian(negTitleLen.AsSpan(88, 4), -1);
-        ReadOnlySequence<byte> negTitleSeq = new(negTitleLen);
-        Assert.Throws<InvalidDataException>(() =>
-        {
-            SequenceReader<byte> reader = new(negTitleSeq);
-            DcdPipeReader.TryParseHeader(ref reader, out _, out _);
-        });
-
-        byte[] largeTitleLen = new byte[100];
-        validToTitle.CopyTo(largeTitleLen, 0);
-        BinaryPrimitives.WriteInt32LittleEndian(largeTitleLen.AsSpan(88, 4), 70000);
-        ReadOnlySequence<byte> largeTitleSeq = new(largeTitleLen);
-        Assert.Throws<InvalidDataException>(() =>
-        {
-            SequenceReader<byte> reader = new(largeTitleSeq);
-            DcdPipeReader.TryParseHeader(ref reader, out _, out _);
-        });
-
-        // 15. Short stream (< 104 bytes) that completes in ParseAsync
-        byte[] shortStream = new byte[50];
-        PipeReader shortPipeReader = PipeReader.Create(new MemoryStream(shortStream));
-        DcdPipeReader dcdParser = new();
-        int frameCount = 0;
-        await dcdParser.ParseAsync(shortPipeReader, (_, _) =>
-        {
-            frameCount++;
-            return ValueTask.CompletedTask;
-        });
-        Assert.Equal(0, frameCount);
-
-        // 4. Valid DCD stream with unit cell block (hasUnitCell == true)
-        byte[] unitCellBytes;
-        using (MemoryStream unitCellMs = new())
-        {
-            using (BinaryWriter writer = new(unitCellMs, Encoding.UTF8, leaveOpen: true))
-            {
-                // Header: 84 bytes payload
-                writer.Write(84);
-                writer.Write("CORD"u8.ToArray());
-                byte[] headerInts = new byte[76];
-                // Set unit cell flag to 1 at byte offset 36 (int index 10)
-                BinaryPrimitives.WriteInt32LittleEndian(headerInts.AsSpan(36, 4), 1);
-                writer.Write(headerInts);
-                writer.Write(84);
-
-                // Title
-                writer.Write(4);
-                writer.Write("UNIT"u8.ToArray());
-                writer.Write(4);
-
-                // NATOM
-                writer.Write(4);
-                writer.Write(2); // 2 atoms
-                writer.Write(4);
-
-                // Frame: Unit Cell block (56 bytes total: 4 marker + 48 payload + 4 marker)
-                writer.Write(48);
-                writer.Write(new byte[48]);
-                writer.Write(48);
-
-                // Coordinate X block: 4 + 8 + 4 = 16 bytes
-                writer.Write(8);
-                writer.Write(1.0f);
-                writer.Write(2.0f);
-                writer.Write(8);
-
-                // Coordinate Y block
-                writer.Write(8);
-                writer.Write(3.0f);
-                writer.Write(4.0f);
-                writer.Write(8);
-
-                // Coordinate Z block
-                writer.Write(8);
-                writer.Write(5.0f);
-                writer.Write(6.0f);
-                writer.Write(8);
-            }
-            unitCellBytes = unitCellMs.ToArray();
-        }
-
-        using MemoryStream streamToRead = new(unitCellBytes);
-        PipeReader unitCellPipeReader = PipeReader.Create(streamToRead);
-        List<AtomCoordinate[]> parsedUnitCellFrames = new();
-        await dcdParser.ParseAsync(unitCellPipeReader, (_, coords) =>
-        {
-            parsedUnitCellFrames.Add(coords.ToArray());
-            return ValueTask.CompletedTask;
-        });
-
-        Assert.Single(parsedUnitCellFrames);
-        Assert.Equal(2, parsedUnitCellFrames[0].Length);
-        Assert.Equal(1.0f, parsedUnitCellFrames[0][0].X);
-        Assert.Equal(3.0f, parsedUnitCellFrames[0][0].Y);
-        Assert.Equal(5.0f, parsedUnitCellFrames[0][0].Z);
     }
 
     /// <summary>
@@ -1023,6 +788,53 @@ public sealed class ComprehensiveCoverageTests : IClassFixture<WebApplicationFac
 
         HttpResponseMessage analyzeDcd = await _client.PostAsync("/api/endocrine/analyze/dna_sample.dcd", null);
         Assert.Equal(HttpStatusCode.OK, analyzeDcd.StatusCode);
+    }
+
+    /// <summary>Verifies the documented DCD parse and Parquet export APIs against independently written geometry.</summary>
+    /// <returns>A task completing after checking every stored coordinate and both format-error responses.</returns>
+    [Fact]
+    public async Task DcdEndpointsExportTheOriginalGeometryAndReportTruncation()
+    {
+        // WHAT: Exercise both endpoints using the committed MDTraj fixture with two frames and two points.
+        // WHY: Successful HTTP responses alone cannot detect empty or incorrectly transposed data.
+        // HOW: Query the Parquet artifact in frame and point order and compare every coordinate in ångströms.
+        string fixture = Path.Combine(AppContext.BaseDirectory, "Fixtures", "mdtraj-geometry.dcd");
+        File.Copy(fixture, Path.Combine(_sharedDataDir, "geometry.dcd"));
+        using HttpResponseMessage parsed = await _client.PostAsync("/api/parser/process/geometry.dcd", null);
+        parsed.EnsureSuccessStatusCode();
+        JsonElement metrics = await parsed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, metrics.GetProperty("framesParsed").GetInt32());
+        Assert.Equal(4, metrics.GetProperty("totalAtomsProcessed").GetInt32());
+
+        using HttpResponseMessage exported = await _client.PostAsync("/api/parser/export-parquet/geometry.dcd", null);
+        exported.EnsureSuccessStatusCode();
+        JsonElement receipt = await exported.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(4, receipt.GetProperty("total_records_serialized").GetInt32());
+        using DuckDBConnection connection = new("DataSource=:memory:");
+        connection.Open();
+        using DuckDBCommand query = connection.CreateCommand();
+        query.CommandText = "SELECT frame_index, atom_index, x, y, z FROM read_parquet(?) ORDER BY frame_index, atom_index";
+        query.Parameters.Add(new DuckDBParameter { Value = Path.Combine(_testRoot, "parquet", "geometry.parquet") });
+        using var rows = query.ExecuteReader();
+        AtomCoordinate[] expected = [new(-1, 2.5f, 3), new(4, 5, 6), new(7, 8, 9), new(10, 11, -12.5f)];
+        for (int i = 0; i < expected.Length; i++)
+        {
+            Assert.True(rows.Read());
+            Assert.Equal(i / 2, rows.GetInt64(0));
+            Assert.Equal(i % 2, rows.GetInt32(1));
+            Assert.Equal(expected[i], new AtomCoordinate(rows.GetFloat(2), rows.GetFloat(3), rows.GetFloat(4)));
+        }
+        Assert.False(rows.Read());
+
+        File.WriteAllBytes(Path.Combine(_sharedDataDir, "partial.dcd"), File.ReadAllBytes(fixture)[..^4]);
+        foreach (string action in new[] { "process", "export-parquet" })
+        {
+            using HttpResponseMessage response = await _client.PostAsync($"/api/parser/{action}/partial.dcd", null);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            JsonElement problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Contains("DCD", problem.GetProperty("detail").GetString());
+        }
+        Assert.False(File.Exists(Path.Combine(_testRoot, "parquet", "partial.parquet")));
     }
 }
 

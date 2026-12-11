@@ -104,15 +104,15 @@ public sealed class TrajectoryAtomCountBoundaryTests
         using MemoryStream ms = new();
         using BinaryWriter writer = new(ms);
 
-        // 1. Header record: leading marker, "CORD" signature, 19 zeroed header integers, trailing marker.
+        // 1. Header record: leading marker, "CORD" signature, 20 zeroed header integers, trailing marker.
         writer.Write(84);
         writer.Write("CORD"u8.ToArray());
-        writer.Write(new byte[76]);
+        writer.Write(new byte[80]);
         writer.Write(84);
 
         // 2. Title record.
         writer.Write(4);
-        writer.Write("TEST"u8.ToArray());
+        writer.Write(0);
         writer.Write(4);
 
         // 3. NATOM record carrying the declared atom count under test.
@@ -347,12 +347,10 @@ public sealed class TrajectoryAtomCountBoundaryTests
         // WHAT: Builds a header-only DCD stream declaring an impossible width and parses it.
         // WHY:  Before the fix, the four coordinate buffers were rented from the header alone, so a header-only file
         //       declaring int.MaxValue atoms demanded roughly 24 GB. The header must now be refused outright.
-        // HOW:  TryParseHeader returns false, the reader emits nothing, and the parse completes cleanly.
+        // HOW:  Parsing rejects the header before renting any coordinate memory.
         byte[] dcdBytes = CreateDcdBytes(declaredAtomCount, frameCount: 0, atomsPerFrameWritten: 0);
 
-        List<AtomCoordinate[]> frames = await ParseDcdAsync(dcdBytes);
-
-        Assert.Empty(frames);
+        await Assert.ThrowsAsync<FormatException>(() => ParseDcdAsync(dcdBytes));
     }
 
     /// <summary>

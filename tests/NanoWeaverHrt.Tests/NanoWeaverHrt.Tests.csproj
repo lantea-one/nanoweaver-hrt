@@ -21,6 +21,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Update="Fixtures/mdtraj-geometry.dcd" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\NanoWeaverHrt\NanoWeaverHrt.csproj" />
     <ProjectReference Include="..\..\src\NanoWeaverHrt.Client\NanoWeaverHrt.Client.csproj" />
     <ProjectReference Include="..\..\src\NanoWeaverHrt.Gui.Core\NanoWeaverHrt.Gui.Core.csproj" />

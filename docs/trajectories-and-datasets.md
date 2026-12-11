@@ -86,7 +86,9 @@ finally
 | :--- | :--- | :--- | :--- |
 | **Extended XYZ** | `.xyz` | Atom count header, comment line, per-atom `element x y z [vx vy vz]` | ~450 MB/sec |
 | **LAMMPS Dump** | `.dump`, `.lammps` | `ITEM: TIMESTEP`, `ITEM: NUMBER OF ATOMS`, `ITEM: BOX BOUNDS`, `ITEM: ATOMS` | ~420 MB/sec |
-| **CHARMM / NAMD / LAMMPS Binary** | `.dcd` | Fortran unformatted 32-bit float coordinate arrays with timestep headers | ~1.2 GB/sec |
+| **CHARMM / NAMD / LAMMPS Binary** | `.dcd` | Little-endian 32-bit Fortran records containing three planar float coordinate arrays | ~1.2 GB/sec |
+
+DCD input supports three coordinate axes for every atom and an optional CHARMM unit cell of six doubles. The parser preserves coordinate order and units (ångströms). Big-endian files, fixed-atom compression, fourth-coordinate records, damaged markers, and incomplete frames produce a format error. A positive header frame count must match the number of complete frames.
 
 ---
 

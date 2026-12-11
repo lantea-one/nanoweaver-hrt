@@ -56,7 +56,7 @@ public sealed class DcdParserTests
     }
 
     /// <summary>
-    /// Generates a minimal binary DCD stream according to the CHARMM/LAMMPS specification.
+    /// Generates a three-axis X-PLOR DCD with a double-precision timestep.
     /// </summary>
     /// <param name="atomCount">Number of atoms in each frame.</param>
     /// <param name="xCoords">Array of X coordinates.</param>
@@ -71,13 +71,15 @@ public sealed class DcdParserTests
         // 1. Header Record (84 bytes payload)
         writer.Write((int)84);                   // Leading Fortran record marker
         writer.Write("CORD"u8.ToArray());        // Signature
-        byte[] dummyHeaderInts = new byte[76];   // 19 ints (all zero, unit cell flag = 0)
+        byte[] dummyHeaderInts = new byte[80];
+        // X-PLOR uses a double timestep spanning control words 9 and 10.
+        BinaryPrimitives.WriteDoubleLittleEndian(dummyHeaderInts.AsSpan(36), 0.5);
         writer.Write(dummyHeaderInts);
         writer.Write((int)84);                   // Trailing record marker
 
         // 2. Title Record
         writer.Write((int)4);                    // Title length
-        writer.Write("TEST"u8.ToArray());        // Title content
+        writer.Write(0);        // Title content
         writer.Write((int)4);                    // Trailing title marker
 
         // 3. Number of Atoms Record

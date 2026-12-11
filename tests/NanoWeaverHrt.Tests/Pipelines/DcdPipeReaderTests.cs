@@ -81,11 +81,11 @@ public sealed class DcdPipeReaderTests
         DcdPipeReader parser = new();
         List<AtomCoordinate[]> frames = [];
 
-        await parser.ParseAsync(reader, (_, coords) =>
+        await Assert.ThrowsAsync<FormatException>(() => parser.ParseAsync(reader, (_, coords) =>
         {
             frames.Add(coords.ToArray());
             return ValueTask.CompletedTask;
-        });
+        }));
 
         Assert.Empty(frames);
     }
@@ -115,11 +115,11 @@ public sealed class DcdPipeReaderTests
         DcdPipeReader parser = new();
         List<AtomCoordinate[]> frames = [];
 
-        await parser.ParseAsync(reader, (_, coords) =>
+        await Assert.ThrowsAsync<FormatException>(() => parser.ParseAsync(reader, (_, coords) =>
         {
             frames.Add(coords.ToArray());
             return ValueTask.CompletedTask;
-        });
+        }));
 
         Assert.Empty(frames);
     }
@@ -147,19 +147,19 @@ public sealed class DcdPipeReaderTests
         PipeReader readerTrunc = PipeReader.Create(msTrunc);
         DcdPipeReader parser = new();
         List<AtomCoordinate[]> frames = [];
-        await parser.ParseAsync(readerTrunc, (_, coords) =>
+        await Assert.ThrowsAsync<FormatException>(() => parser.ParseAsync(readerTrunc, (_, coords) =>
         {
             frames.Add(coords.ToArray());
             return ValueTask.CompletedTask;
-        });
+        }));
         Assert.Empty(frames);
 
-        // Corrupt trailing title marker (offset: 84 bytes header payload + 4 bytes leading marker + 4 bytes title len + 4 bytes title payload = offset 96)
+        // Corrupt trailing title marker (offset: 84 bytes header payload + 4 bytes leading marker + 4 bytes title len + 4 bytes trailing marker + 4 bytes title payload = offset 100)
         byte[] corruptTitleBytes = (byte[])dcdBytes.Clone();
-        corruptTitleBytes[96] = 0x7F; // Mismatch trailing title marker
+        corruptTitleBytes[100] = 0x7F; // Mismatch trailing title marker
         using MemoryStream msTitle = new(corruptTitleBytes);
         PipeReader readerTitle = PipeReader.Create(msTitle);
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
+        await Assert.ThrowsAsync<FormatException>(() =>
             parser.ParseAsync(readerTitle, (_, coords) =>
             {
                 frames.Add(coords.ToArray());
@@ -188,11 +188,11 @@ public sealed class DcdPipeReaderTests
         DcdPipeReader parser = new();
         List<AtomCoordinate[]> frames = [];
 
-        await parser.ParseAsync(reader, (_, coords) =>
+        await Assert.ThrowsAsync<FormatException>(() => parser.ParseAsync(reader, (_, coords) =>
         {
             frames.Add(coords.ToArray());
             return ValueTask.CompletedTask;
-        });
+        }));
 
         Assert.Empty(frames);
     }
@@ -219,17 +219,18 @@ public sealed class DcdPipeReaderTests
         // 1. Header Record (84 bytes payload)
         writer.Write((int)84);                   // Leading Fortran record marker
         writer.Write("CORD"u8.ToArray());        // Signature
-        byte[] dummyHeaderInts = new byte[76];
+        byte[] dummyHeaderInts = new byte[80];
+        dummyHeaderInts[76] = 24; // CHARMM format version
         if (hasUnitCell)
         {
-            dummyHeaderInts[36] = 1; // unitCellFlag = 1 at offset 40 (36 in 76-byte slice)
+            dummyHeaderInts[40] = 1; // CHARMM unit-cell flag
         }
         writer.Write(dummyHeaderInts);
         writer.Write((int)84);                   // Trailing record marker
 
         // 2. Title Record
         writer.Write((int)4);                    // Title length
-        writer.Write("TEST"u8.ToArray());        // Title content
+        writer.Write(0);        // Title content
         writer.Write((int)4);                    // Trailing title marker
 
         // 3. NATOM Record

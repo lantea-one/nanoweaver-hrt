@@ -672,13 +672,15 @@ public sealed class MtpBranchCoverageParityTests : IDisposable
             using BinaryWriter w = new(ms);
             w.Write(84);
             w.Write("CORD"u8);
-            Span<byte> hdr = stackalloc byte[76];
-            BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(36, 4), 1); // hasUnitCell = 1
+            Span<byte> hdr = stackalloc byte[80];
+            hdr.Clear();
+            BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(76, 4), 24);
+            BinaryPrimitives.WriteInt32LittleEndian(hdr.Slice(40, 4), 1); // hasUnitCell = 1
             w.Write(hdr);
             w.Write(84);
 
             w.Write(4);
-            w.Write("TEST"u8);
+            w.Write(0);
             w.Write(4);
 
             w.Write(4);
@@ -705,11 +707,11 @@ public sealed class MtpBranchCoverageParityTests : IDisposable
         int framesEmitted = 0;
         await using (MemoryStream s1 = new(BuildDcdWithUnitCell(99, 48)))
         {
-            await dcdReader.ParseAsync(PipeReader.Create(s1), (idx, span) => { framesEmitted++; return ValueTask.CompletedTask; });
+            await Assert.ThrowsAsync<FormatException>(() => dcdReader.ParseAsync(PipeReader.Create(s1), (idx, span) => { framesEmitted++; return ValueTask.CompletedTask; }));
         }
         await using (MemoryStream s2 = new(BuildDcdWithUnitCell(48, 99)))
         {
-            await dcdReader.ParseAsync(PipeReader.Create(s2), (idx, span) => { framesEmitted++; return ValueTask.CompletedTask; });
+            await Assert.ThrowsAsync<FormatException>(() => dcdReader.ParseAsync(PipeReader.Create(s2), (idx, span) => { framesEmitted++; return ValueTask.CompletedTask; }));
         }
         await using (MemoryStream s3 = new(BuildDcdWithUnitCell(48, 48)))
         {
