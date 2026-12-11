@@ -110,19 +110,22 @@ function weaverGetSessionToken() {
 }
 
 /**
- * Clears the active session token from sessionStorage and expires the session cookie.
+ * Clears the active session token from sessionStorage and optionally expires the session cookie.
  *
  * WHAT: Removes every browser-side copy of the Bearer token.
  * WHY:  Sign-out and idle sign-out must leave nothing behind for the next person at the
  *       terminal to reload the page with.
  * HOW:  Removes the sessionStorage entry, purges the legacy localStorage copy, and
  *       back-dates the cookie so the browser drops it.
+ * @param {boolean} clearCookie Whether to expire a script-visible cookie. Explicit sign-out delegates cookie expiry to the server.
  */
-function weaverClearSession() {
+function weaverClearSession(clearCookie = true) {
     try {
         sessionStorage.removeItem(WEAVER_SESSION_KEY);
         weaverPurgeLegacySession();
-        document.cookie = WEAVER_SESSION_KEY + '=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC; SameSite=Strict';
+        if (clearCookie) {
+            document.cookie = WEAVER_SESSION_KEY + '=; path=/; expires=Thu, 01 Jan 1970 00:00:00 UTC; SameSite=Strict';
+        }
     } catch (e) {
         console.error('weaverClearSession failed:', e);
     }
@@ -297,6 +300,27 @@ const WeaverSession = {
 window.weaverPurgeLegacySession = weaverPurgeLegacySession;
 window.weaverSetSession = weaverSetSession;
 window.weaverGetSessionToken = weaverGetSessionToken;
+/**
+ * Ends this circuit's session using the server logout endpoint.
+ * @param {string|null} token Token issued to this circuit at authentication.
+ * @returns {Promise<void>} Completes after the tab's stored session is removed.
+ */
+async function weaverEndBrowserSession(token) {
+    // WHAT: Expire this session's HttpOnly cookie and clear the tab's stored token.
+    // WHY:  Another tab may have since installed an independently authenticated cookie.
+    // HOW:  Send the circuit's bearer so the server can compare it to the request cookie.
+    try {
+        if (token) {
+            await fetch('/api/auth/logout', {
+                method: 'POST', credentials: 'same-origin', headers: { Authorization: 'Bearer ' + token }
+            });
+        }
+    } finally {
+        weaverClearSession(false);
+    }
+}
+
+window.weaverEndBrowserSession = weaverEndBrowserSession;
 window.weaverClearSession = weaverClearSession;
 window.weaverRegisterIdleWatcher = weaverRegisterIdleWatcher;
 window.weaverUnregisterIdleWatcher = weaverUnregisterIdleWatcher;

@@ -455,9 +455,9 @@ public sealed class MainLayoutComponentTests : BunitContext
         // WHAT: Tests explicit user sign-out from the layout header.
         // WHY:  Terminates authorization immediately upon user request.
         // HOW:  Renders shell, clicks Sign Out button, and verifies revocation and redirect to /login.
-        _sessionState.SetUser(_adminUser);
+        _sessionState.SetUser(_adminUser, "signout-token");
         JSInterop.Setup<string?>("weaverGetSessionToken").SetResult("signout-token");
-        JSInterop.SetupVoid("weaverClearSession").SetVoidResult();
+        JSInterop.SetupVoid("weaverEndBrowserSession", "signout-token").SetVoidResult();
 
         NavigationManager nav = Services.GetRequiredService<NavigationManager>();
         nav.NavigateTo("http://localhost/");
@@ -468,23 +468,23 @@ public sealed class MainLayoutComponentTests : BunitContext
         await signOutBtn.ClickAsync(new MouseEventArgs());
 
         _activityMock.Verify(m => m.Revoke("signout-token"), Times.Once);
-        JSInterop.VerifyInvoke("weaverClearSession");
+        JSInterop.VerifyInvoke("weaverEndBrowserSession");
         Assert.False(_sessionState.IsAuthenticated);
         Assert.Equal("http://localhost/login", nav.Uri);
     }
 
     /// <summary>
-    /// Verifies that signing out when weaverClearSession throws still completes circuit sign-out.
+    /// Verifies that signing out when weaverEndBrowserSession throws still completes circuit sign-out.
     /// </summary>
     [Fact]
     public async Task HandleSignOut_WhenJsThrows_StillCompletesCircuitSignOut()
     {
         // WHAT: Tests sign-out resilience when JS clear fails.
         // WHY:  Circuit sign-out must not fail if browser storage clearance throws.
-        // HOW:  Configures weaverClearSession to throw, clicks Sign Out, and asserts sign-out.
-        _sessionState.SetUser(_adminUser);
+        // HOW:  Configures weaverEndBrowserSession to throw, clicks Sign Out, and asserts sign-out.
+        _sessionState.SetUser(_adminUser, "signout-token");
         JSInterop.Setup<string?>("weaverGetSessionToken").SetResult("signout-token");
-        JSInterop.SetupVoid("weaverClearSession").SetException(new JSException("Storage blocked"));
+        JSInterop.SetupVoid("weaverEndBrowserSession", "signout-token").SetException(new JSException("Storage blocked"));
 
         NavigationManager nav = Services.GetRequiredService<NavigationManager>();
         nav.NavigateTo("http://localhost/");

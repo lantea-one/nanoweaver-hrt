@@ -1,5 +1,6 @@
 @page "/login"
 @inject UserSessionState SessionState
+@inject IServerSessionActivityTracker SessionActivity
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 
@@ -157,7 +158,7 @@
                 return;
             }
 
-            SessionState.SetUser(result.User);
+            SessionState.SetUser(result.User, result.Token);
             Navigation.NavigateTo("/");
         }
         catch (Exception ex)
@@ -172,19 +173,7 @@
     /// <returns>An asynchronous task tracking the sign-out operation.</returns>
     private async Task SignOut()
     {
-        // WHAT: Clears authenticated browser session in client storage and server state.
-        // WHY:  Terminates user authorization and revokes bearer session tokens.
-        // HOW:  Invokes weaverClearSession and clears SessionState.
-        try
-        {
-            await JS.InvokeVoidAsync("weaverClearSession");
-        }
-        catch (Exception)
-        {
-            // Disconnected circuit or unit test environment
-        }
-
-        SessionState.SignOut();
+        await SessionState.SignOutBrowserAsync(JS, SessionActivity);
         Navigation.NavigateTo("/login");
     }
 

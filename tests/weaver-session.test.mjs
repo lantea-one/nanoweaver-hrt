@@ -434,3 +434,29 @@ test('weaver-session respects server-side HttpOnly cookie and does not overwrite
     assert.equal(cookieJar.has('weaver_session'), false);
     assert.equal(globalThis.document.lastCookieAttributes.length, 0);
 });
+
+
+test('explicit sign-out requests only the circuit token and clears tab storage', async () => {
+    resetDom();
+    const originalFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (path, options) => { calls.push([path, options]); };
+    try {
+        WeaverSession.weaverSetSession('first');
+        document.cookie = 'weaver_session=second; path=/';
+        await window.weaverEndBrowserSession('first');
+        assert.deepEqual(calls, [['/api/auth/logout', {
+            method: 'POST', credentials: 'same-origin', headers: { Authorization: 'Bearer first' }
+        }]]);
+        assert.equal(sessionStorage.getItem('weaver_session'), null);
+        assert.equal(cookieJar.get('weaver_session'), 'second');
+        await window.weaverEndBrowserSession(null);
+        assert.equal(calls.length, 1);
+        globalThis.fetch = async () => { throw new Error('disconnected'); };
+        sessionStorage.setItem('weaver_session', 'first');
+        await assert.rejects(window.weaverEndBrowserSession('first'), /disconnected/);
+        assert.equal(sessionStorage.getItem('weaver_session'), null);
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
