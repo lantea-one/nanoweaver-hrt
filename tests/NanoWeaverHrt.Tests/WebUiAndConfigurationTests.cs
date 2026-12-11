@@ -1001,6 +1001,62 @@ public sealed class WebUiAndConfigurationTests : IClassFixture<WebApplicationFac
 
         return Path.Combine(dir!.FullName, relativePath);
     }
+
+    /// <summary>Checks that the creation response and stored invitation both carry the requested lifetime.</summary>
+    /// <param name="json">The invitation request in its public wire format.</param>
+    /// <param name="hours">The expected invitation lifetime in hours.</param>
+    /// <returns>A task that completes after the stored invitation is checked.</returns>
+    [Theory]
+    [InlineData("""{"lifetimeHours":1}""", 1)]
+    [InlineData("""{"expirationWindow":"4h"}""", 4)]
+    [InlineData("""{"expirationWindow":" 4H ","lifetimeHours":2}""", 4)]
+    [InlineData("""{"expirationWindow":"48"}""", 48)]
+    [InlineData("""{"expirationWindow":null,"lifetimeHours":1}""", 1)]
+    [InlineData("""{}""", 24)]
+    public async Task CreateShareKey_PersistsRequestedLifetime(string json, int hours)
+    {
+        using var body = new StringContent(json, Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await _client.PostAsync("/api/share-keys/create", body);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        ShareKeyRecord? invitation = await response.Content.ReadFromJsonAsync<ShareKeyRecord>();
+        Assert.NotNull(invitation);
+        Assert.Equal(TimeSpan.FromHours(hours), invitation.ExpiresAtUtc - invitation.CreatedAtUtc);
+        var keys = await _client.GetFromJsonAsync<List<ShareKeyRecord>>("/api/share-keys");
+        Assert.NotNull(keys);
+        Assert.Equal(invitation.ExpiresAtUtc, Assert.Single(keys, key => key.TokenId == invitation.TokenId).ExpiresAtUtc);
+    }
+
+    /// <summary>Checks that unsupported or invalid lifetime requests return actionable feedback without issuing an invitation.</summary>
+    /// <param name="fields">JSON members appended to the invitation label.</param>
+    /// <returns>A task that completes after validation and persistence have been checked.</returns>
+    [Theory]
+    [InlineData(""" "lifetime":"01:00:00" """)]
+    [InlineData(""" "lifetime":null """)]
+    [InlineData(""" "lifetimeHour":1 """)]
+    [InlineData(""" "lifetimeHours":1,"lifetime":"01:00:00" """)]
+    [InlineData(""" "expirationWindow":null """)]
+    [InlineData(""" "expirationWindow":"45m" """)]
+    [InlineData(""" "expirationWindow":"  " """)]
+    [InlineData(""" "expirationWindow":"-1" """)]
+    [InlineData(""" "expirationWindow":"2147483647" """)]
+    [InlineData(""" "lifetimeHours":0 """)]
+    [InlineData(""" "lifetimeHours":-1,"expirationWindow":"1h" """)]
+    [InlineData(""" "lifetimeHours":100000000 """)]
+    [InlineData(""" "lifetimeHours":2147483647 """)]
+    public async Task CreateShareKey_RejectsInvalidLifetimeRequests(string fields)
+    {
+        string label = Guid.NewGuid().ToString("N");
+        using var body = new StringContent($$"""{"label":"{{label}}",{{fields}}}""", Encoding.UTF8, "application/json");
+        using HttpResponseMessage response = await _client.PostAsync("/api/share-keys/create", body);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        string problem = await response.Content.ReadAsStringAsync();
+        Assert.Contains("lifetimeHours", problem);
+        Assert.Contains("expirationWindow", problem);
+        var keys = await _client.GetFromJsonAsync<List<ShareKeyRecord>>("/api/share-keys");
+        Assert.NotNull(keys);
+        Assert.DoesNotContain(keys, key => key.Label == label);
+    }
 }
 
 /// <summary>

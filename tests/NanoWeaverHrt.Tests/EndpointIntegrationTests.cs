@@ -468,7 +468,7 @@ public sealed class EndpointIntegrationTests : IClassFixture<WebApplicationFacto
     {
         Assert.Equal(TimeSpan.FromHours(24), Program.ParseExpirationWindow(null));
         Assert.Equal(TimeSpan.FromHours(10), Program.ParseExpirationWindow(null, 10));
-        Assert.Equal(TimeSpan.FromHours(24), Program.ParseExpirationWindow("", -5));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Program.ParseExpirationWindow("", -5));
         Assert.Equal(TimeSpan.FromHours(1), Program.ParseExpirationWindow("1h"));
         Assert.Equal(TimeSpan.FromHours(4), Program.ParseExpirationWindow("4h"));
         Assert.Equal(TimeSpan.FromHours(24), Program.ParseExpirationWindow("24h"));
@@ -480,8 +480,8 @@ public sealed class EndpointIntegrationTests : IClassFixture<WebApplicationFacto
         Assert.Equal(TimeSpan.FromDays(36525), Program.ParseExpirationWindow("never"));
         Assert.Equal(TimeSpan.FromDays(36525), Program.ParseExpirationWindow("infinite"));
         Assert.Equal(TimeSpan.FromHours(48), Program.ParseExpirationWindow("48"));
-        Assert.Equal(TimeSpan.FromHours(12), Program.ParseExpirationWindow("invalid", 12));
-        Assert.Equal(TimeSpan.FromHours(24), Program.ParseExpirationWindow("invalid", -1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Program.ParseExpirationWindow("invalid", 12));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Program.ParseExpirationWindow("invalid", -1));
     }
 
     /// <summary>

@@ -917,7 +917,7 @@ public sealed class AuthEndpointsIntegrationTests : IClassFixture<WebApplication
         // Create share key as administrator
         using HttpRequestMessage createReq = new(HttpMethod.Post, "/api/share-keys/create");
         createReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
-        createReq.Content = JsonContent.Create(new { Label = "Worker Node Bootstrap", Role = "Researcher" });
+        createReq.Content = JsonContent.Create(new { Label = "Worker Node Bootstrap", Permissions = "FullCollaborator" });
         HttpResponseMessage createRes = await _client.SendAsync(createReq);
         Assert.Equal(HttpStatusCode.OK, createRes.StatusCode);
         using JsonDocument createDoc = JsonDocument.Parse(await createRes.Content.ReadAsStringAsync());
