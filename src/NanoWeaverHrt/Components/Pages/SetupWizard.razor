@@ -4,7 +4,7 @@
 @inject NavigationManager Navigation
 @inject IJSRuntime JSRuntime
 
-<div class="setup-container">
+<div class="setup-container" id="setupKeyForm" data-weaver-key-form>
     <div class="card setup-card">
         <div class="setup-header">
             <span class="logo-dot"></span>
@@ -82,7 +82,7 @@
 
                     <div class="form-group mt-3">
                         <label for="keyAlgo" class="form-label">Signature Algorithm</label>
-                        <select id="keyAlgo" class="form-control" @bind="_selectedAlgorithm">
+                        <select id="keyAlgo" class="form-control" @bind="_selectedAlgorithm" @bind:after="ResetGeneratedKey">
                             <option value="@KeyAlgorithm.Ed25519">Ed25519 (Fast, Compact, Universal Edwards Curve Standard)</option>
                             <option value="@KeyAlgorithm.MlDsa65">ML-DSA-65 (NIST FIPS 204 Post-Quantum Module-Lattice)</option>
                         </select>
@@ -93,11 +93,11 @@
                     {
                         <div class="form-group mt-3">
                             <label for="keyPassword" class="form-label">Optional Passphrase Encryption (Private Key Password)</label>
-                            <input id="keyPassword" type="password" class="form-control" placeholder="Leave empty for unencrypted key, or enter passphrase" @bind="_keyPassword" />
+                            <input id="keyPassword" type="password" class="form-control" placeholder="Leave empty for unencrypted key, or enter passphrase" autocomplete="new-password" />
                             <div class="form-hint">Optional: Enter a passphrase to encrypt your private key with AES-256/PBKDF2.</div>
                         </div>
 
-                        @if (_generatedBundle == null)
+                        @if (_generatedPublicKey == null)
                         {
                             <button class="btn btn-secondary mt-3" @onclick="GenerateKeys">⚡ Generate High-Security Keypair</button>
                         }
@@ -108,8 +108,8 @@
                                 <p class="subtext">Save this private key securely. It will <strong>never</strong> be stored on the server.</p>
 
                                 <div class="form-group">
-                                    <label class="form-label">Generated Private Key PEM (@_selectedAlgorithm)</label>
-                                    <textarea class="form-control font-mono code-box" rows="6" readonly>@_generatedBundle.PrivateKeyPem</textarea>
+                                    <label for="generatedPrivateKey" class="form-label">Generated Private Key PEM (@_selectedAlgorithm)</label>
+                                    <weaver-private-key @key="_generatedPublicKey" data-public-key="@_generatedPublicKey"></weaver-private-key>
                                 </div>
 
                                 <div class="btn-group mt-2 d-flex gap-2">
@@ -223,19 +223,14 @@
     private int _keyOption = 0;
 
     /// <summary>
-    /// Optional password passphrase for encrypting the exported private key PKCS#8 envelope.
-    /// </summary>
-    private string _keyPassword = string.Empty;
-
-    /// <summary>
     /// Custom public key text supplied via paste or file upload.
     /// </summary>
     private string _customPublicKeyText = string.Empty;
 
     /// <summary>
-    /// Client-side derived cryptographic keypair bundle.
+    /// Public registration key returned by the browser.
     /// </summary>
-    private GeneratedKeyBundle? _generatedBundle;
+    private string? _generatedPublicKey;
 
     /// <summary>
     /// Checkbox confirmation that the operator has safely archived their private key.
@@ -286,14 +281,9 @@
         {
             // WHAT: Derives asymmetric keypair client-side in browser memory via WebCrypto/Noble.
             // WHY:  Prime Directive 12 & Audit C8: Private keys never touch the server during setup or sign-in.
-            // HOW:  Invokes weaverGenerateKeyBundle in browser memory and receives only public key + sealed bundle.
-            _generatedBundle = await JSRuntime.InvokeAsync<GeneratedKeyBundle>(
-                "weaverGenerateKeyBundle",
-                _adminUsername,
-                UserRole.Administrator.ToString(),
-                _accessGate.ToString(),
-                _selectedAlgorithm.ToString(),
-                string.IsNullOrWhiteSpace(_keyPassword) ? null : _keyPassword);
+            // HOW:  Invokes weaverPrepareRegistration, which returns only the public key for registration.
+            _generatedPublicKey = await JSRuntime.InvokeAsync<string>(
+                "weaverPrepareRegistration", "setupKeyForm", _adminUsername, _selectedAlgorithm.ToString());
         }
         catch (Exception ex)
         {
@@ -307,12 +297,10 @@
     /// <returns>A task tracking download initiation.</returns>
     private async Task DownloadPrivateKey()
     {
-        if (_generatedBundle == null) return;
-        string fileName = $"{_adminUsername}_private_key.pem";
-        string content = _generatedBundle.PrivateKeyPem;
+        if (_generatedPublicKey == null) return;
         try
         {
-            bool ok = await JSRuntime.InvokeAsync<bool>("weaverDownloadBlob", fileName, content, "application/x-pem-file");
+            bool ok = await JSRuntime.InvokeAsync<bool>("weaverDownloadRegistrationKey", "setupKeyForm", _generatedPublicKey);
             if (ok)
             {
                 _downloadStatus = "Private key (.pem) downloaded successfully!";
@@ -335,10 +323,10 @@
     /// <returns>A task tracking clipboard write completion.</returns>
     private async Task CopyPrivateKey()
     {
-        if (_generatedBundle == null) return;
+        if (_generatedPublicKey == null) return;
         try
         {
-            await JSRuntime.InvokeVoidAsync("weaverCopyText", _generatedBundle.PrivateKeyPem);
+            await JSRuntime.InvokeVoidAsync("weaverCopyRegistrationKey", "setupKeyForm", _generatedPublicKey);
             _downloadStatus = "Private key copied to clipboard!";
             _backedUpConfirmed = true;
         }
@@ -379,7 +367,7 @@
         _errorMessage = null;
         if (_keyOption == 0)
         {
-            if (_generatedBundle == null)
+            if (_generatedPublicKey == null)
             {
                 _errorMessage = "Please click 'Generate High-Security Keypair' first.";
                 return;
@@ -409,7 +397,7 @@
     private string GetFingerprint()
     {
         string raw = _keyOption == 0
-            ? _generatedBundle?.PublicKeyBase64 ?? string.Empty
+            ? _generatedPublicKey ?? string.Empty
             : ExtractCleanPublicKeyBase64(_customPublicKeyText);
 
         if (string.IsNullOrEmpty(raw)) return "N/A";
@@ -433,13 +421,13 @@
             string pubKey;
             if (_keyOption == 0)
             {
-                if (_generatedBundle == null)
+                if (_generatedPublicKey == null)
                 {
                     _errorMessage = "Please click 'Generate High-Security Keypair' first.";
                     return;
                 }
 
-                pubKey = _generatedBundle.PublicKeyBase64;
+                pubKey = _generatedPublicKey;
             }
             else
             {
@@ -490,5 +478,15 @@
             sb.Append(t);
         }
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Requires a fresh backup when the operator changes the algorithm of a pending registration.
+    /// </summary>
+    private void ResetGeneratedKey()
+    {
+        _generatedPublicKey = null;
+        _backedUpConfirmed = false;
+        _downloadStatus = null;
     }
 }

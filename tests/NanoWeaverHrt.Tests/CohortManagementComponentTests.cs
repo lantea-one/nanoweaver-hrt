@@ -619,4 +619,33 @@ public sealed class CohortManagementComponentTests : BunitContext
         Assert.Contains("No Patient Access Assigned", cut.Markup);
         Assert.Contains("Please contact an Administrator to be granted access", cut.Markup);
     }
+
+    /// <summary>
+    /// Verifies that a generated user's registration and backup controls exchange only public data with the browser.
+    /// </summary>
+    /// <returns>A task tracking registration and browser action assertions.</returns>
+    [Fact]
+    public async Task UserManagement_RegistrationAndBackup_UseOnlyPublicKey()
+    {
+        // WHAT: Exercise the same administrator actions as the user creation dialog.
+        // WHY:  This server circuit must have no dependency on private PEM or a passphrase.
+        // HOW:  Match the exact JS requests and verify persistence receives the returned public SPKI.
+        _sessionState.SetUser(_adminUser);
+        _authServiceMock.Setup(s => s.ListUsersAsync(It.IsAny<CancellationToken>())).ReturnsAsync([_adminUser]);
+        JSInterop.Mode = JSRuntimeMode.Strict;
+        JSInterop.Setup<string>("weaverPrepareRegistration", "newUserKeyForm", "reviewer", "Ed25519").SetResult("public-spki");
+        JSInterop.Setup<bool>("weaverDownloadRegistrationKey", "newUserKeyForm", "public-spki").SetResult(true);
+        JSInterop.SetupVoid("weaverCopyRegistrationKey", "newUserKeyForm", "public-spki").SetVoidResult();
+
+        var cut = Render<UserManagement>();
+        await cut.FindAll("button").Single(button => button.TextContent.Contains("Register New User")).ClickAsync(new MouseEventArgs());
+        cut.Find("#newUsername").Change("reviewer");
+        await cut.FindAll("button").Single(button => button.TextContent.Contains("Create User Account")).ClickAsync(new MouseEventArgs());
+        Assert.Equal("public-spki", cut.Find("weaver-private-key").GetAttribute("data-public-key"));
+        _authServiceMock.Verify(s => s.CreateUserAsync("reviewer", UserRole.Researcher, AccessGate.ApiWeb, "public-spki", KeyAlgorithm.Ed25519, It.IsAny<CancellationToken>()), Times.Once);
+        await cut.FindAll("button").Single(button => button.TextContent.Contains("Download Private Key")).ClickAsync(new MouseEventArgs());
+        await cut.FindAll("button").Single(button => button.TextContent.Contains("Copy to Clipboard")).ClickAsync(new MouseEventArgs());
+        JSInterop.VerifyInvoke("weaverDownloadRegistrationKey");
+        JSInterop.VerifyInvoke("weaverCopyRegistrationKey");
+    }
 }
