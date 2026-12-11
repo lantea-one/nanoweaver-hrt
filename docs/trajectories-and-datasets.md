@@ -85,8 +85,10 @@ finally
 | Format | File Extension | Structure | Throughput |
 | :--- | :--- | :--- | :--- |
 | **Extended XYZ** | `.xyz` | Atom count header, comment line, per-atom `element x y z [vx vy vz]` | ~450 MB/sec |
-| **LAMMPS Dump** | `.dump`, `.lammps` | `ITEM: TIMESTEP`, `ITEM: NUMBER OF ATOMS`, `ITEM: BOX BOUNDS`, `ITEM: ATOMS` | ~420 MB/sec |
+| **LAMMPS Dump** | `.dump`, `.lammpstrj`, `.custom`, `.lammps` | `ITEM: TIMESTEP`, `ITEM: NUMBER OF ATOMS`, `ITEM: BOX BOUNDS`, `ITEM: ATOMS` | ~420 MB/sec |
 | **CHARMM / NAMD / LAMMPS Binary** | `.dcd` | Little-endian 32-bit Fortran records containing three planar float coordinate arrays | ~1.2 GB/sec |
+
+The trajectory browser and `GET /api/datasets` list these coordinate formats. Suffix matching is case-insensitive. Simulation inputs and other allowed sidecars can travel in a dataset bundle. The raw trajectory download, stream parser and Parquet exporter use the coordinate formats shown above.
 
 DCD input supports three coordinate axes for every atom and an optional CHARMM unit cell of six doubles. The parser preserves coordinate order and units (ångströms). Big-endian files, fixed-atom compression, fourth-coordinate records, damaged markers, and incomplete frames produce a format error. A positive header frame count must match the number of complete frames.
 

@@ -1,5 +1,6 @@
 using Bunit;
 using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -378,5 +379,38 @@ public sealed class TrajectoryBrowserTests : BunitContext
         await cut.InvokeAsync(() => verifyBtn.Click());
 
         Assert.Contains(expectedBadgeText, cut.Markup);
+    }
+
+    /// <summary>Verifies that real directory discovery supplies only parseable coordinate files to both controls.</summary>
+    /// <returns>A task completing after the browser list and analytics selector have rendered.</returns>
+    [Fact]
+    public async Task BrowserAndAnalyticsSelectorListOnlySupportedGeometry()
+    {
+        // WHAT: Exercise the production directory scanner in the rendered component.
+        // WHY: Its output supplies both the actions table and analytics selector.
+        // HOW: Place coordinate files, an input script and a harmless note in isolated incoming storage.
+        DirectoryInfo root = Directory.CreateTempSubdirectory("weaver-discovery-");
+        try
+        {
+            string incoming = Directory.CreateDirectory(Path.Combine(root.FullName, "incoming")).FullName;
+            string[] names = ["frame.xyz", "frame.dcd", "a.dump", "b.LaMmPs", "c.lammpstrj", "d.custom"];
+            foreach (string name in names.Append("notes.txt").Append("model.in"))
+            {
+                await File.WriteAllTextAsync(Path.Combine(incoming, name), "");
+            }
+            IConfiguration config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["TRAJECTORY_INCOMING_DIR"] = incoming,
+                ["TRAJECTORY_EXPORT_DIR"] = Path.Combine(root.FullName, "exports")
+            }).Build();
+            Services.AddSingleton<IDatasetManager>(new DatasetTransferService(config, NullLogger<DatasetTransferService>.Instance));
+            IRenderedComponent<TrajectoryBrowser> cut = Render<TrajectoryBrowser>();
+            cut.WaitForAssertion(() => Assert.Equal(names.Order(), cut.FindAll("a[download]").Select(a => a.GetAttribute("download")).Order()));
+            Assert.Equal(names.Order(), cut.FindAll("#dataset-select option").Skip(2).Select(option => option.TextContent).Order());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
     }
 }

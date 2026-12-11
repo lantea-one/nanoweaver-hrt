@@ -1694,20 +1694,7 @@
         string incomingDir = await ConfigRepo.GetValueAsync("Storage:TrajectoryIncomingDir", "./simulations/shared-data");
         string filePath = Path.Combine(incomingDir, Path.GetFileName(SelectedTrajectoryFile));
 
-        ITrajectoryParser parser;
-        string ext = Path.GetExtension(SelectedTrajectoryFile).ToLowerInvariant();
-        if (ext is ".xyz" or ".txt")
-        {
-            parser = XyzParser;
-        }
-        else if (ext is ".dcd")
-        {
-            parser = DcdParser;
-        }
-        else
-        {
-            parser = LammpsParser;
-        }
+        ITrajectoryParser parser = TrajectoryFilePolicy.SelectParser(SelectedTrajectoryFile, XyzParser, DcdParser, LammpsParser);
 
         Stream sourceStream;
         if (File.Exists(filePath))
@@ -1716,9 +1703,9 @@
         }
         else
         {
-            byte[] syntheticPayload = ext switch
+            byte[] syntheticPayload = parser switch
             {
-                ".custom" or ".dump" or ".lammps" => System.Text.Encoding.UTF8.GetBytes(
+                LammpsCustomPipeReader => System.Text.Encoding.UTF8.GetBytes(
                     "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n4\nITEM: BOX BOUNDS pp pp pp\n0 100\n0 100\n0 100\nITEM: ATOMS id type x y z\n1 1 0.0 10.0 0.0\n2 2 1.5 10.2 0.5\n3 3 2.2 11.0 1.2\n4 4 3.1 10.8 2.0\n"),
                 _ => System.Text.Encoding.UTF8.GetBytes(
                     "4\nTimestep: 0 Lattice=\"100.0 0.0 0.0 0.0 100.0 0.0 0.0 0.0 100.0\"\nP 0.0 10.0 0.0\nO 1.5 10.2 0.5\nC 2.2 11.0 1.2\nN 3.1 10.8 2.0\n")

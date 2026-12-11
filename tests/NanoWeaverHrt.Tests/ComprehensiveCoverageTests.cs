@@ -400,7 +400,7 @@ public sealed class ComprehensiveCoverageTests : IClassFixture<WebApplicationFac
             DatasetTransferService service = new(config, NullLogger<DatasetTransferService>.Instance);
 
             IReadOnlyList<TrajectoryFileItem> items = await service.ListTrajectoriesAsync();
-            Assert.Equal(7, items.Count);
+            Assert.Equal(["sample.dcd", "sample.xyz"], items.Select(item => item.Name).Order());
 
             // Export with filter excluding some files
             DatasetManifest manifest = await service.ExportDatasetAsync("FilteredDataset", ["model.top", "script.in", "sample.dcd"]);
@@ -753,19 +753,19 @@ public sealed class ComprehensiveCoverageTests : IClassFixture<WebApplicationFac
         HttpResponseMessage streamDcd = await _client.PostAsync("/api/parser/process/dna_sample.dcd", null);
         Assert.Equal(HttpStatusCode.OK, streamDcd.StatusCode);
 
-        // Unsupported extension throws NotSupportedException (returns 500)
+        // Unsupported trajectory names produce a client-visible format error.
         string dummyUnknown = Path.Combine(_sharedDataDir, "sample.unknown");
         await File.WriteAllTextAsync(dummyUnknown, "unknown content");
         try
         {
             HttpResponseMessage streamUnknown = await _client.PostAsync("/api/parser/process/sample.unknown", null);
-            Assert.Equal(HttpStatusCode.InternalServerError, streamUnknown.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, streamUnknown.StatusCode);
 
             HttpResponseMessage exportUnknown = await _client.PostAsync("/api/parser/export-parquet/sample.unknown", null);
-            Assert.Equal(HttpStatusCode.InternalServerError, exportUnknown.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, exportUnknown.StatusCode);
 
             HttpResponseMessage analyzeUnknown = await _client.PostAsync("/api/endocrine/analyze/sample.unknown", null);
-            Assert.Equal(HttpStatusCode.InternalServerError, analyzeUnknown.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, analyzeUnknown.StatusCode);
         }
         finally
         {

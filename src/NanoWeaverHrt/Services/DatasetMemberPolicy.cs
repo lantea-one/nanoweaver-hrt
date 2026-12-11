@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using NanoWeaverHrt.Pipelines;
 
 namespace NanoWeaverHrt.Services;
 
@@ -42,17 +43,15 @@ internal static class DatasetMemberPolicy
     /// shell scripts and nested archives from travelling in either direction.
     /// </para>
     /// <para>
-    /// The entries are the molecular dynamics coordinate formats the parsers understand (<c>.xyz</c>, <c>.dcd</c>,
-    /// <c>.dump</c>, <c>.lammpstrj</c>), the oxDNA and LAMMPS input artifacts that accompany them (<c>.top</c>,
+    /// The entries are the coordinate formats in <see cref="TrajectoryFilePolicy"/>,
+    /// the oxDNA and LAMMPS input artifacts that accompany them (<c>.top</c>,
     /// <c>.dat</c>, <c>.conf</c>, <c>.in</c>), and the plain-text and columnar side-cars a dataset carries for
     /// provenance (<c>.json</c>, <c>.txt</c>, <c>.md</c>, <c>.log</c>, <c>.csv</c>, <c>.parquet</c>).
     /// </para>
     /// </remarks>
-    internal static readonly IReadOnlySet<string> AllowedMemberExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    {
-        ".xyz", ".dcd", ".dump", ".lammpstrj", ".top", ".dat", ".conf", ".in",
-        ".json", ".txt", ".md", ".log", ".csv", ".parquet"
-    };
+    internal static readonly IReadOnlySet<string> AllowedMemberExtensions = new HashSet<string>(
+        [.. TrajectoryFilePolicy.Formats.Keys, ".top", ".dat", ".conf", ".in", ".json", ".txt", ".md", ".log", ".csv", ".parquet"],
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Determines whether a file may be a member of a dataset bundle, judged purely by its suffix.

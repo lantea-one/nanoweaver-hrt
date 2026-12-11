@@ -592,13 +592,7 @@
             return;
         }
 
-        string ext = Path.GetExtension(safePath).ToLowerInvariant();
-        ITrajectoryParser parser = ext switch
-        {
-            ".xyz" => XyzParser,
-            ".dcd" => DcdParser,
-            _ => LammpsParser
-        };
+        ITrajectoryParser parser = TrajectoryFilePolicy.SelectParser(fileName, XyzParser, DcdParser, LammpsParser);
 
         System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
         long frames = 0;
@@ -645,13 +639,7 @@
             return;
         }
 
-        string ext = Path.GetExtension(safeSource).ToLowerInvariant();
-        ITrajectoryParser parser = ext switch
-        {
-            ".xyz" => XyzParser,
-            ".dcd" => DcdParser,
-            _ => LammpsParser
-        };
+        ITrajectoryParser parser = TrajectoryFilePolicy.SelectParser(fileName, XyzParser, DcdParser, LammpsParser);
 
         long records = await ParquetWriter.ConvertTrajectoryToParquetAsync(safeSource, safeDest, parser);
         _consoleOutput += $"[SUCCESS] Serialized {records:N0} columnar records to {safeDest} ready for pg_duckdb.\n";

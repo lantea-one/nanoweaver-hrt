@@ -3976,4 +3976,57 @@ public sealed class EndpointIntegrationTests : IClassFixture<WebApplicationFacto
             Assert.Contains(entries, e => e.Action == "COMPLIANCE_IND_DOSSIER_VERIFY");
         }
     }
+
+    /// <summary>Verifies that every advertised LAMMPS suffix supports the ordinary trajectory workflow.</summary>
+    /// <param name="suffix">The filename suffix used by the geometry fixture.</param>
+    /// <returns>A task that completes once discovery, download, parsing, and export are checked.</returns>
+    [Theory]
+    [InlineData(".dump")]
+    [InlineData(".lammpstrj")]
+    [InlineData(".custom")]
+    [InlineData(".LaMmPs")]
+    public async Task DiscoveredLammpsGeometryCanBeDownloadedParsedAndExported(string suffix)
+    {
+        const string geometry = """
+            ITEM: TIMESTEP
+            0
+            ITEM: NUMBER OF ATOMS
+            2
+            ITEM: BOX BOUNDS pp pp pp
+            0 12
+            0 12
+            0 12
+            ITEM: ATOMS id type x y z
+            1 1 1 2 3
+            2 1 4 5 6
+            """;
+        string fileName = "geometry" + suffix;
+        string dataDir = Path.Combine(_testRoot, "shared-data");
+        await File.WriteAllTextAsync(Path.Combine(dataDir, fileName), geometry + "\n");
+        await File.WriteAllTextAsync(Path.Combine(dataDir, "notes.txt"), "Geometry notes.");
+
+        TrajectoryFileItem[]? files = await _client.GetFromJsonAsync<TrajectoryFileItem[]>("/api/datasets");
+        Assert.NotNull(files);
+        Assert.DoesNotContain(files, file => file.Name == "notes.txt" || file.Name.EndsWith(".db", StringComparison.OrdinalIgnoreCase));
+        TrajectoryFileItem item = Assert.Single(files, file => file.Name == fileName);
+        Assert.Equal("LAMMPS_CUSTOM", item.Format);
+        Assert.Equal(geometry + "\n", await _client.GetStringAsync(item.DownloadUrl));
+
+        using HttpResponseMessage processed = await _client.PostAsync("/api/parser/process/" + fileName, null);
+        processed.EnsureSuccessStatusCode();
+        JsonElement metrics = await processed.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, metrics.GetProperty("framesParsed").GetInt64());
+        Assert.Equal(2, metrics.GetProperty("totalAtomsProcessed").GetInt64());
+
+        using HttpResponseMessage exported = await _client.PostAsync("/api/parser/export-parquet/" + fileName, null);
+        exported.EnsureSuccessStatusCode();
+        JsonElement parquet = await exported.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, parquet.GetProperty("total_records_serialized").GetInt64());
+        Assert.True(File.Exists(Path.Combine(_testRoot, "parquet", "geometry.parquet")));
+
+        using HttpResponseMessage hidden = await _client.GetAsync("/api/trajectories/download/notes.txt");
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+        using HttpResponseMessage unsupported = await _client.PostAsync("/api/parser/process/notes.txt", null);
+        Assert.Equal(HttpStatusCode.BadRequest, unsupported.StatusCode);
+    }
 }

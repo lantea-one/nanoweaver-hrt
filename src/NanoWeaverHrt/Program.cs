@@ -668,7 +668,7 @@ public class Program
         .WithName("ListTrajectories")
         .WithTags("Datasets & Trajectories")
         .WithSummary("Lists available trajectory files in the active simulation volume.")
-        .WithDescription("Scans the shared simulation directory for .xyz, .dump, and .dcd molecular dynamics coordinate files.")
+        .WithDescription("Lists supported XYZ, DCD, and LAMMPS coordinate files in the shared simulation directory.")
         .Produces<IReadOnlyList<TrajectoryFileItem>>(StatusCodes.Status200OK);
 
         // ---------------------------------------------------------------------
@@ -737,7 +737,7 @@ public class Program
             // HOW:  Treats any extension outside the trajectory allow-list — which excludes '.db' and every
             //       SQLite side file by construction — exactly like a missing file, so the response discloses
             //       neither the allow-list nor the presence of the database on disk.
-            if (!IsDownloadableFileName(safeFileName, DownloadableTrajectoryExtensions) || !File.Exists(safePath))
+            if (TrajectoryFilePolicy.GetFormatName(safeFileName) is null || !File.Exists(safePath))
             {
                 return Results.NotFound(new { error = "Trajectory file not found." });
             }
@@ -747,7 +747,7 @@ public class Program
         .WithName("DownloadTrajectory")
         .WithTags("Datasets & Trajectories")
         .WithSummary("Downloads a raw trajectory file from the active shared volume.")
-        .WithDescription("Streams raw .xyz, .dcd, or .dump simulation coordinates to the client. Requires the Administrator or Researcher role; patients obtain their own payload from /api/patient/dna.")
+        .WithDescription("Streams a supported coordinate file to the client. Requires the Administrator or Researcher role; patients obtain their own payload from /api/patient/dna.")
         .Produces(StatusCodes.Status200OK, contentType: "application/octet-stream")
         .Produces(StatusCodes.Status404NotFound);
 
@@ -858,19 +858,11 @@ public class Program
             string dataDir = config["TRAJECTORY_INCOMING_DIR"] ?? Path.Combine(Directory.GetCurrentDirectory(), "simulations", "shared-data");
             string safePath = Path.Combine(dataDir, Path.GetFileName(fileName));
 
+            ITrajectoryParser parser = TrajectoryFilePolicy.SelectParser(fileName, xyzParser, dcdParser, lammpsParser);
             if (!File.Exists(safePath))
             {
                 return Results.NotFound(new { error = "Target trajectory file does not exist." });
             }
-
-            string ext = Path.GetExtension(safePath).ToLowerInvariant();
-            ITrajectoryParser parser = ext switch
-            {
-                ".xyz" => xyzParser,
-                ".dcd" => dcdParser,
-                ".lammpstrj" or ".dump" or ".custom" => lammpsParser,
-                _ => throw new NotSupportedException($"Unsupported trajectory format extension: {ext}")
-            };
 
             Stopwatch sw = Stopwatch.StartNew();
             long framesProcessed = 0;
@@ -928,6 +920,7 @@ public class Program
             string dataDir = config["TRAJECTORY_INCOMING_DIR"] ?? Path.Combine(Directory.GetCurrentDirectory(), "simulations", "shared-data");
             string safeSourcePath = Path.Combine(dataDir, Path.GetFileName(fileName));
 
+            ITrajectoryParser parser = TrajectoryFilePolicy.SelectParser(fileName, xyzParser, dcdParser, lammpsParser);
             if (!File.Exists(safeSourcePath))
             {
                 return Results.NotFound(new { error = "Target trajectory file does not exist." });
@@ -936,15 +929,6 @@ public class Program
             string parquetDir = config["TRAJECTORY_PARQUET_DIR"] ?? Path.Combine(Directory.GetCurrentDirectory(), "simulations", "parquet");
             string parquetFileName = $"{Path.GetFileNameWithoutExtension(fileName)}.parquet";
             string safeDestinationPath = Path.Combine(parquetDir, parquetFileName);
-
-            string ext = Path.GetExtension(safeSourcePath).ToLowerInvariant();
-            ITrajectoryParser parser = ext switch
-            {
-                ".xyz" => xyzParser,
-                ".dcd" => dcdParser,
-                ".lammpstrj" or ".dump" or ".custom" => lammpsParser,
-                _ => throw new NotSupportedException($"Unsupported trajectory format extension: {ext}")
-            };
 
             Stopwatch sw = Stopwatch.StartNew();
             long totalRecords = await parquetWriter.ConvertTrajectoryToParquetAsync(
@@ -1149,19 +1133,11 @@ public class Program
             string dataDir = config["TRAJECTORY_INCOMING_DIR"] ?? Path.Combine(Directory.GetCurrentDirectory(), "simulations", "shared-data");
             string safePath = Path.Combine(dataDir, Path.GetFileName(fileName));
 
+            ITrajectoryParser parser = TrajectoryFilePolicy.SelectParser(fileName, xyzParser, dcdParser, lammpsParser);
             if (!File.Exists(safePath))
             {
                 return Results.NotFound(new { error = "Target trajectory file does not exist." });
             }
-
-            string ext = Path.GetExtension(safePath).ToLowerInvariant();
-            ITrajectoryParser parser = ext switch
-            {
-                ".xyz" => xyzParser,
-                ".dcd" => dcdParser,
-                ".lammpstrj" or ".dump" or ".custom" => lammpsParser,
-                _ => throw new NotSupportedException($"Unsupported trajectory format extension: {ext}")
-            };
 
             long framesAnalyzed = 0;
             long totalContacts = 0;
@@ -1215,6 +1191,7 @@ public class Program
         .WithSummary("Streams trajectory coordinates to compute real-time ligand-pocket contact ratios and binding stability.")
         .WithDescription("Calculates average contact counts per frame and evaluates binding occupancy ratios to output a stability verdict.")
         .Produces<AptamerTrajectoryMetrics>(StatusCodes.Status200OK)
+        .Produces<SecureProblemDetails>(StatusCodes.Status400BadRequest)
         .Produces(StatusCodes.Status404NotFound);
 
         // ---------------------------------------------------------------------
@@ -7162,20 +7139,6 @@ public class Program
         new("/api/endocrine/closed-loop/simulate", MatchDescendants: false),
         new("/api/fabrication/gel/analyze", MatchDescendants: false),
         new("/api/depots/simulate-release", MatchDescendants: false)
-    ];
-
-    /// <summary>
-    /// File extensions that the trajectory download endpoint is permitted to stream.
-    /// </summary>
-    /// <remarks>
-    /// The shared simulation volume also holds the authoritative SQLite identity database
-    /// ('weaver_config.db', plus its '-wal' and '-shm' side files). An allow-list — rather than a
-    /// deny-list — guarantees that neither the database nor any future non-trajectory artifact
-    /// placed in that directory can ever be streamed to an API client, at any role.
-    /// </remarks>
-    private static readonly string[] DownloadableTrajectoryExtensions =
-    [
-        ".xyz", ".dcd", ".dump", ".lammpstrj", ".top", ".dat", ".conf", ".in"
     ];
 
     /// <summary>

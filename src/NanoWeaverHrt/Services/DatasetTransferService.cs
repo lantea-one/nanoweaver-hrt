@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using NanoWeaverHrt.Abstractions;
 using NanoWeaverHrt.Models;
+using NanoWeaverHrt.Pipelines;
 using NanoWeaverHrt.Security.Signing;
 
 namespace NanoWeaverHrt.Services;
@@ -126,17 +127,11 @@ public sealed class DatasetTransferService : IDatasetManager
 
         foreach (FileInfo file in files)
         {
-            string ext = file.Extension.ToLowerInvariant();
-            string format = ext switch
-            {
-                ".xyz" => "XYZ",
-                ".dcd" => "DCD",
-                ".top" => "oxDNA Topology",
-                ".dat" => "oxDNA Configuration",
-                ".conf" => "oxDNA Configuration",
-                ".in" => "LAMMPS Script",
-                _ => "Raw Data"
-            };
+            // WHAT: Offer only files for which the node has a coordinate parser.
+            // WHY: Application storage and simulation inputs can live beside the trajectory files.
+            // HOW: Classify each file before requesting metadata or constructing the download link.
+            string? format = TrajectoryFilePolicy.GetFormatName(file.Name);
+            if (format is null) continue;
 
             items.Add(new TrajectoryFileItem
             {
