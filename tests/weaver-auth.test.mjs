@@ -16,7 +16,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 // Set up mock window and document globals before loading module
-globalThis.window = {};
+let PrivateKeyPreview;
+globalThis.window = {
+    HTMLElement: class {},
+    customElements: { define: (name, element) => { PrivateKeyPreview = element; } }
+};
 
 const WeaverAuth = (await import('../src/NanoWeaverHrt/wwwroot/js/weaver-auth.js')).default;
 const {
@@ -1082,4 +1086,55 @@ test('encryptPrivateKeyEnvelope and decryptPrivateKeyEnvelope: WebCrypto AES-GCM
     tamperedEnvelope[0] ^= 0xff; // Flip a bit in the salt
     const tamperedRes = await decryptPrivateKeyEnvelope(tamperedEnvelope, passphrase);
     assert.equal(tamperedRes.ok, false, 'Tampered salt must fail GCM authentication because it is bound as AAD');
+});
+
+test('registration sends only public SPKI and keeps backup operations in the originating form', async (t) => {
+    const passwordInput = { value: '  browser-only-passphrase  ' };
+    const form = { querySelector: () => passwordInput };
+    const otherForm = {};
+    const oldDocument = globalThis.document;
+    const oldVendor = globalThis.WeaverCryptoVendor;
+    globalThis.document = {
+        getElementById: id => id === 'form' ? form : otherForm,
+        createElement: () => ({})
+    };
+    globalThis.WeaverCryptoVendor = {
+        keygenEd25519: () => ({ seed: new Uint8Array(32), spkiDer: new Uint8Array([1]), pkcs8Der: new Uint8Array([2]) }),
+        encryptAesGcmPbkdf2: (password, _salt, _nonce, plaintext) => {
+            assert.equal(password, '  browser-only-passphrase  ');
+            return new Uint8Array(plaintext.length + 16);
+        }
+    };
+    t.after(() => {
+        globalThis.document = oldDocument;
+        globalThis.WeaverCryptoVendor = oldVendor;
+    });
+    const key = await window.weaverPrepareRegistration('form', 'Alice', 'Ed25519');
+    assert.equal(key, 'AQ==');
+    assert.equal(passwordInput.value, '');
+    const preview = new PrivateKeyPreview();
+    preview.closest = () => form;
+    preview.dataset = { publicKey: key };
+    let rendered;
+    preview.replaceChildren = element => { rendered = element; };
+    preview.connectedCallback();
+    assert.match(rendered.value, /BEGIN ENCRYPTED PRIVATE KEY/);
+    window.weaverDownloadBlob = (name, contents, type) => {
+        assert.equal(name, 'alice_private_key.pem');
+        assert.equal(contents, rendered.value);
+        assert.equal(type, 'application/x-pem-file');
+        return true;
+    };
+    assert.equal(window.weaverDownloadRegistrationKey('form', key), true);
+    window.weaverCopyText = async contents => contents === rendered.value;
+    await window.weaverCopyRegistrationKey('form', key);
+    window.weaverCopyText = async () => false;
+    await assert.rejects(window.weaverCopyRegistrationKey('form', key), /clipboard/);
+    assert.throws(() => window.weaverDownloadRegistrationKey('other', key), /no longer available/);
+    assert.throws(() => window.weaverDownloadRegistrationKey('form', 'different key'), /no longer available/);
+    passwordInput.value = '   ';
+    const plainKey = await window.weaverPrepareRegistration('form', 'Alice', 'Ed25519');
+    assert.equal(plainKey, key);
+    preview.connectedCallback();
+    assert.match(rendered.value, /BEGIN PRIVATE KEY/);
 });

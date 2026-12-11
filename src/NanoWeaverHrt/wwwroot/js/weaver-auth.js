@@ -613,7 +613,7 @@ async function generateMlDsa65Keypair(options = {}) {
  *   isPasswordProtected: boolean
  * }>}
  */
-async function weaverGenerateKeyBundle(username, role, accessGate, algorithm, passphrase, options = {}) {
+const weaverGenerateKeyBundle = async function (username, role, accessGate, algorithm, passphrase, options = {}) {
     if (typeof username !== 'string' || username.trim().length === 0) {
         throw new Error('Username must not be empty.');
     }
@@ -655,7 +655,7 @@ async function weaverGenerateKeyBundle(username, role, accessGate, algorithm, pa
         privateKeyPem: privateKeyPem,
         isPasswordProtected: isPasswordProtected
     };
-}
+};
 
 /**
  * Encrypts raw private key DER bytes into a password-protected envelope with authenticated salt AAD.
@@ -820,6 +820,72 @@ async function decryptPrivateKeyEnvelope(envelopeBytes, passphrase, options = {}
     }
 }
 
+// WHAT: Keep each generated backup with the form that created it.
+// WHY:  The private PEM belongs to this browser document for the duration of provisioning.
+// HOW:  A weakly held form owns its backups, indexed by the exact public key being registered.
+const registrationBackups = new WeakMap();
+
+/**
+ * Generates a browser-local backup for one registration.
+ * @param {string} formId ID of the form element that owns the passphrase input and backup.
+ * @param {string} username Identity handle used for the backup filename.
+ * @param {string} algorithm Signature algorithm selected for this registration.
+ * @returns {Promise<string>} Base64-encoded public SubjectPublicKeyInfo sent to Blazor.
+ */
+async function weaverPrepareRegistration(formId, username, algorithm) {
+    const form = document.getElementById(formId);
+    const passwordInput = form.querySelector('input[type=password]');
+    const passphrase = passwordInput.value.trim() ? passwordInput.value : null;
+    passwordInput.value = '';
+    const bundle = await weaverGenerateKeyBundle(username, null, null, algorithm, passphrase);
+    if (!registrationBackups.has(form)) {
+        registrationBackups.set(form, new Map());
+    }
+    registrationBackups.get(form).set(bundle.publicKeyBase64, {
+        filename: bundle.username + '_private_key.pem',
+        pem: bundle.privateKeyPem
+    });
+    return bundle.publicKeyBase64;
+}
+
+/**
+ * Resolves a pending backup inside its originating form.
+ * @param {HTMLElement} form Current provisioning form element.
+ * @param {string} publicKey Registered public SPKI in Base64.
+ * @returns {{filename: string, pem: string}} Browser-local filename and private PEM.
+ */
+const registrationBackup = (form, publicKey) => {
+    const backup = registrationBackups.get(form)?.get(publicKey);
+    if (!backup) {
+        throw new Error('The generated backup is no longer available in this form.');
+    }
+    return backup;
+};
+
+/**
+ * Starts the browser's download using its local copy of the private key.
+ * @param {string} formId ID of the originating form.
+ * @param {string} publicKey Public registration key identifying the backup.
+ * @returns {boolean} Whether the browser initiated the download.
+ */
+function weaverDownloadRegistrationKey(formId, publicKey) {
+    const backup = registrationBackup(document.getElementById(formId), publicKey);
+    return window.weaverDownloadBlob(backup.filename, backup.pem, 'application/x-pem-file');
+}
+
+/**
+ * Copies the pending backup and rejects the request if the clipboard write fails.
+ * @param {string} formId ID of the originating form.
+ * @param {string} publicKey Public registration key identifying the backup.
+ * @returns {Promise<void>} Completes when the browser confirms the clipboard write.
+ */
+async function weaverCopyRegistrationKey(formId, publicKey) {
+    const backup = registrationBackup(document.getElementById(formId), publicKey);
+    if (!await window.weaverCopyText(backup.pem)) {
+        throw new Error('Unable to write to the clipboard.');
+    }
+}
+
 const WeaverAuth = {
     parsePrivateKeyPem,
     extractKeyMaterialFromPkcs8,
@@ -857,7 +923,24 @@ if (typeof window !== 'undefined') {
     window.formatPem = formatPem;
     window.generateEd25519Keypair = generateEd25519Keypair;
     window.generateMlDsa65Keypair = generateMlDsa65Keypair;
-    window.weaverGenerateKeyBundle = weaverGenerateKeyBundle;
+    window.weaverPrepareRegistration = weaverPrepareRegistration;
+    window.weaverDownloadRegistrationKey = weaverDownloadRegistrationKey;
+    window.weaverCopyRegistrationKey = weaverCopyRegistrationKey;
+
+    // WHAT: Render the private preview in browser-owned DOM when its host appears.
+    // WHY:  Blazor can recreate this view on Back without ever rendering private bytes.
+    // HOW:  Match the public registration key to this form's temporary backup.
+    window.customElements.define('weaver-private-key', class extends window.HTMLElement {
+        connectedCallback() {
+            const preview = document.createElement('textarea');
+            preview.id = 'generatedPrivateKey';
+            preview.className = 'form-control font-mono code-box';
+            preview.rows = 6;
+            preview.readOnly = true;
+            preview.value = registrationBackup(this.closest('[data-weaver-key-form]'), this.dataset.publicKey).pem;
+            this.replaceChildren(preview);
+        }
+    });
 }
 
 if (typeof module !== 'undefined') {

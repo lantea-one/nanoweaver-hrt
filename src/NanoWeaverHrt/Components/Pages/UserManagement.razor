@@ -120,7 +120,7 @@
 
 @if (_showCreateModal)
 {
-    <div class="modal-overlay" role="dialog" aria-modal="true">
+    <div class="modal-overlay" role="dialog" aria-modal="true" id="newUserKeyForm" data-weaver-key-form>
         <div class="modal-card">
             <div class="modal-header">
                 <h3>Register Sovereign User</h3>
@@ -132,7 +132,7 @@
                 <div class="alert alert-danger mt-2">@_modalError</div>
             }
 
-            @if (_newGeneratedBundle != null)
+            @if (_newGeneratedPublicKey != null)
             {
                 <div class="modal-body mt-3">
                     <div class="alert alert-success">
@@ -140,8 +140,8 @@
                     </div>
 
                     <div class="form-group">
-                        <label class="form-label">Generated Private Key PEM (@_newGeneratedBundle.Algorithm)</label>
-                        <textarea class="form-control font-mono code-box" rows="7" readonly>@_newGeneratedBundle.PrivateKeyPem</textarea>
+                        <label for="generatedPrivateKey" class="form-label">Generated Private Key PEM (@_newAlgo)</label>
+                        <weaver-private-key @key="_newGeneratedPublicKey" data-public-key="@_newGeneratedPublicKey"></weaver-private-key>
                     </div>
 
                     <div class="mt-2 text-right d-flex justify-end gap-2">
@@ -210,7 +210,7 @@
                     {
                         <div class="form-group mt-2">
                             <label for="newKeyPassword" class="form-label">Optional Private Key Password</label>
-                            <input id="newKeyPassword" type="password" class="form-control" placeholder="Leave empty for plain PEM" @bind="_newKeyPassword" />
+                            <input id="newKeyPassword" type="password" class="form-control" placeholder="Leave empty for plain PEM" autocomplete="new-password" />
                             <div class="form-hint">Optional: Password-protect the generated private key.</div>
                         </div>
                     }
@@ -459,11 +459,6 @@
     private bool _generateKeyMode = true;
 
     /// <summary>
-    /// Optional password passphrase for encrypting the generated private key PKCS#8 envelope.
-    /// </summary>
-    private string _newKeyPassword = string.Empty;
-
-    /// <summary>
     /// Custom public key text provided via paste or upload.
     /// </summary>
     private string _newCustomPubKey = string.Empty;
@@ -474,9 +469,9 @@
     private string? _modalError;
 
     /// <summary>
-    /// Client-side generated cryptographic key bundle for the new user account.
+    /// Public registration key returned by the browser for the new user.
     /// </summary>
-    private GeneratedKeyBundle? _newGeneratedBundle;
+    private string? _newGeneratedPublicKey;
 
     /// <summary>
     /// Initializes the component and loads registered user accounts from the authentication service.
@@ -513,11 +508,10 @@
         _newGate = AccessGate.ApiWeb;
         _newAlgo = KeyAlgorithm.Ed25519;
         _generateKeyMode = true;
-        _newKeyPassword = string.Empty;
         _newCustomPubKey = string.Empty;
         _modalError = null;
         _downloadStatus = null;
-        _newGeneratedBundle = null;
+        _newGeneratedPublicKey = null;
         _showCreateModal = true;
     }
 
@@ -527,7 +521,7 @@
     private void CloseCreateModal()
     {
         _showCreateModal = false;
-        _newGeneratedBundle = null;
+        _newGeneratedPublicKey = null;
     }
 
     /// <summary>
@@ -549,21 +543,17 @@
             {
                 // WHAT: Derives keypair client-side in browser memory via WebCrypto/Noble.
                 // WHY:  Private keys never touch the server during user provisioning (Phase P20).
-                // HOW:  Invokes weaverGenerateKeyBundle in browser memory and submits only the public key.
-                _newGeneratedBundle = await JSRuntime.InvokeAsync<GeneratedKeyBundle>(
-                    "weaverGenerateKeyBundle",
-                    _newUsername,
-                    _newRole.ToString(),
-                    _newGate.ToString(),
-                    _newAlgo.ToString(),
-                    string.IsNullOrWhiteSpace(_newKeyPassword) ? null : _newKeyPassword);
+                // HOW:  Invokes weaverPrepareRegistration, which returns only the public key for registration.
+                string publicKey = await JSRuntime.InvokeAsync<string>(
+                    "weaverPrepareRegistration", "newUserKeyForm", _newUsername, _newAlgo.ToString());
 
                 await AuthService.CreateUserAsync(
                     _newUsername,
                     _newRole,
                     _newGate,
-                    _newGeneratedBundle.PublicKeyBase64,
+                    publicKey,
                     _newAlgo);
+                _newGeneratedPublicKey = publicKey;
             }
             else
             {
@@ -605,11 +595,10 @@
     /// <returns>A task tracking browser download initiation.</returns>
     private async Task DownloadNewPrivateKey()
     {
-        if (_newGeneratedBundle == null) return;
-        string fileName = $"{_newGeneratedBundle.Username}_private_key.pem";
+        if (_newGeneratedPublicKey == null) return;
         try
         {
-            bool ok = await JSRuntime.InvokeAsync<bool>("weaverDownloadBlob", fileName, _newGeneratedBundle.PrivateKeyPem, "application/x-pem-file");
+            bool ok = await JSRuntime.InvokeAsync<bool>("weaverDownloadRegistrationKey", "newUserKeyForm", _newGeneratedPublicKey);
             if (ok)
             {
                 _downloadStatus = "Private key (.pem) downloaded successfully!";
@@ -631,10 +620,10 @@
     /// <returns>A task tracking clipboard write completion.</returns>
     private async Task CopyNewPrivateKey()
     {
-        if (_newGeneratedBundle == null) return;
+        if (_newGeneratedPublicKey == null) return;
         try
         {
-            await JSRuntime.InvokeVoidAsync("weaverCopyText", _newGeneratedBundle.PrivateKeyPem);
+            await JSRuntime.InvokeVoidAsync("weaverCopyRegistrationKey", "newUserKeyForm", _newGeneratedPublicKey);
             _downloadStatus = "Private key copied to clipboard!";
         }
         catch (Exception ex)

@@ -45,25 +45,6 @@ public sealed class SetupWizardComponentTests : BunitContext
     };
 
     /// <summary>
-    /// Helper creating a <see cref="GeneratedKeyBundle"/> instance for test assertions.
-    /// </summary>
-    /// <param name="privPem">Private key PEM text.</param>
-    /// <param name="pubPem">Public key PEM text.</param>
-    /// <param name="pubB64">Public key Base64 DER bytes.</param>
-    /// <returns>A populated <see cref="GeneratedKeyBundle"/>.</returns>
-    private static GeneratedKeyBundle CreateBundle(string privPem = "priv-pem", string pubPem = "pub-pem", string pubB64 = "pub-b64") => new()
-    {
-        Username = "administrator",
-        Role = UserRole.Administrator,
-        AccessGate = AccessGate.ApiWeb,
-        Algorithm = KeyAlgorithm.Ed25519,
-        PrivateKeyPem = privPem,
-        PublicKeyPem = pubPem,
-        PublicKeyBase64 = pubB64,
-        IsPasswordProtected = false
-    };
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="SetupWizardComponentTests"/> class.
     /// </summary>
     public SetupWizardComponentTests()
@@ -175,10 +156,10 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests Ed25519 key generation without passphrase encryption.
         // WHY:  Standard default workflow for generating asymmetric node identity.
-        // HOW:  Configures mock bundle, clicks Generate, and verifies key textarea renders.
+        // HOW:  Returns a public SPKI, clicks Generate, and verifies the browser-owned preview is rendered.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("-----BEGIN PRIVATE KEY-----\nED25519-PRIV\n-----END PRIVATE KEY-----", "-----BEGIN PUBLIC KEY-----\nED25519-PUB\n-----END PUBLIC KEY-----", "ED25519PUBKEYBASE64STRING1234567890=="));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("ED25519PUBKEYBASE64STRING1234567890==");
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
         await cut.Find("button.btn-primary").ClickAsync(new MouseEventArgs());
@@ -188,7 +169,14 @@ public sealed class SetupWizardComponentTests : BunitContext
 
         var generatedBox = cut.Find(".generated-box");
         Assert.NotNull(generatedBox);
-        Assert.Contains("ED25519-PRIV", generatedBox.TextContent);
+        Assert.NotNull(generatedBox.QuerySelector("weaver-private-key"));
+        Assert.Equal(new object?[] { "setupKeyForm", "administrator", "Ed25519" }, JSInterop.VerifyInvoke("weaverPrepareRegistration").Arguments);
+
+        cut.Find("#backupConfirm").Change(true);
+        cut.Find("#keyAlgo").Change(KeyAlgorithm.MlDsa65.ToString());
+        Assert.Empty(cut.FindAll("weaver-private-key"));
+        await cut.Find("button.btn-primary").ClickAsync(new MouseEventArgs());
+        Assert.Contains("Generate High-Security Keypair", cut.Find(".alert-danger").TextContent);
     }
 
     /// <summary>
@@ -199,23 +187,24 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests ML-DSA-65 post-quantum key generation with passphrase encryption.
         // WHY:  Allows operators to select post-quantum algorithms and protect private keys with passwords.
-        // HOW:  Selects ML-DSA-65 algorithm, enters passphrase, clicks Generate, and asserts bundle.
+        // HOW:  Selects ML-DSA-65, checks the unbound passphrase control, and verifies the public-only interop request.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("-----BEGIN ENCRYPTED PRIVATE KEY-----\nMLDSA-PRIV\n-----END ENCRYPTED PRIVATE KEY-----", "-----BEGIN PUBLIC KEY-----\nMLDSA-PUB\n-----END PUBLIC KEY-----", "MLDSA65PUBKEYBASE64STRING1234567890=="));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("MLDSA65PUBKEYBASE64STRING1234567890==");
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
         await cut.Find("button.btn-primary").ClickAsync(new MouseEventArgs());
 
         cut.Find("#keyAlgo").Change(KeyAlgorithm.MlDsa65.ToString());
-        cut.Find("#keyPassword").Change("Passphrase!123");
+        Assert.Equal("new-password", cut.Find("#keyPassword").GetAttribute("autocomplete"));
 
         var generateBtn = cut.Find("button.btn-secondary");
         await generateBtn.ClickAsync(new MouseEventArgs());
 
         var generatedBox = cut.Find(".generated-box");
         Assert.NotNull(generatedBox);
-        Assert.Contains("MLDSA-PRIV", generatedBox.TextContent);
+        Assert.NotNull(generatedBox.QuerySelector("weaver-private-key"));
+        Assert.Equal(new object?[] { "setupKeyForm", "administrator", "MlDsa65" }, JSInterop.VerifyInvoke("weaverPrepareRegistration").Arguments);
     }
 
     /// <summary>
@@ -226,9 +215,9 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests error handling during keypair generation.
         // WHY:  Cryptographic hardware or entropy pool failures must be surfaced clearly.
-        // HOW:  Configures JS interop for weaverGenerateKeyBundle to throw and asserts error alert.
+        // HOW:  Configures JS interop for weaverPrepareRegistration to throw and asserts error alert.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
             .SetException(new InvalidOperationException("Entropy pool exhausted."));
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
@@ -251,8 +240,8 @@ public sealed class SetupWizardComponentTests : BunitContext
         // WHY:  Without backup confirmation, administrators risk losing access permanently.
         // HOW:  Generates key bundle, leaves checkbox unchecked, clicks Next, and asserts error.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv", "pub", "pub-b64"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64");
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
         await cut.Find("button.btn-primary").ClickAsync(new MouseEventArgs());
@@ -274,12 +263,12 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests successful private key file download trigger.
         // WHY:  Enables saving the private key to a local PEM file.
-        // HOW:  Sets weaverDownloadBlob to return true, clicks Download, and verifies backup confirmed.
+        // HOW:  Sets weaverDownloadRegistrationKey to return true, clicks Download, and verifies backup confirmed.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv-pem-content", "pub", "pub-b64"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64");
 
-        JSInterop.Setup<bool>("weaverDownloadBlob", "administrator_private_key.pem", "priv-pem-content", "application/x-pem-file")
+        JSInterop.Setup<bool>("weaverDownloadRegistrationKey", "setupKeyForm", "pub-b64")
             .SetResult(true);
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
@@ -304,12 +293,12 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests download failure fallback notification.
         // WHY:  Browsers that block automatic downloads must instruct the user to copy manually.
-        // HOW:  Sets weaverDownloadBlob to return false, clicks Download, and asserts fallback message.
+        // HOW:  Sets weaverDownloadRegistrationKey to return false, clicks Download, and asserts fallback message.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv-pem-content", "pub", "pub-b64"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64");
 
-        JSInterop.Setup<bool>("weaverDownloadBlob", "administrator_private_key.pem", "priv-pem-content", "application/x-pem-file")
+        JSInterop.Setup<bool>("weaverDownloadRegistrationKey", "setupKeyForm", "pub-b64")
             .SetResult(false);
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
@@ -331,12 +320,12 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests exception handling when triggering download blob.
         // WHY:  Prevents unhandled JS interop exceptions from crashing the wizard.
-        // HOW:  Configures weaverDownloadBlob to throw and asserts download issue notice.
+        // HOW:  Configures weaverDownloadRegistrationKey to throw and asserts download issue notice.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv-pem-content", "pub", "pub-b64"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64");
 
-        JSInterop.Setup<bool>("weaverDownloadBlob", "administrator_private_key.pem", "priv-pem-content", "application/x-pem-file")
+        JSInterop.Setup<bool>("weaverDownloadRegistrationKey", "setupKeyForm", "pub-b64")
             .SetException(new JSException("DOM exception"));
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
@@ -358,12 +347,12 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests copying private key to clipboard.
         // WHY:  Allows operators to securely store their private key in a password manager.
-        // HOW:  Sets weaverCopyText to succeed, clicks Copy, and asserts backup confirmed.
+        // HOW:  Sets weaverCopyRegistrationKey to succeed, clicks Copy, and asserts backup confirmed.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv-pem-content", "pub", "pub-b64"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64");
 
-        JSInterop.SetupVoid("weaverCopyText", "priv-pem-content").SetVoidResult();
+        JSInterop.SetupVoid("weaverCopyRegistrationKey", "setupKeyForm", "pub-b64").SetVoidResult();
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
         await cut.Find("button.btn-primary").ClickAsync(new MouseEventArgs());
@@ -387,12 +376,12 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests clipboard copy failure fallback.
         // WHY:  Surfaces clipboard permission denials cleanly with instructions to copy manually.
-        // HOW:  Configures weaverCopyText to throw and asserts fallback message.
+        // HOW:  Configures weaverCopyRegistrationKey to throw and asserts fallback message.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv-pem-content", "pub", "pub-b64"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64");
 
-        JSInterop.SetupVoid("weaverCopyText", "priv-pem-content")
+        JSInterop.SetupVoid("weaverCopyRegistrationKey", "setupKeyForm", "pub-b64")
             .SetException(new JSException("Clipboard permission denied"));
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
@@ -520,8 +509,8 @@ public sealed class SetupWizardComponentTests : BunitContext
         // WHY:  Operators must be able to revise earlier selections before committing setup.
         // HOW:  Advances to Step 2, clicks Back to Step 1, advances to Step 3, clicks Back to Step 2.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv", "pub", "pub-b64-value"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64-value");
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
         await cut.Find("button.btn-primary").ClickAsync(new MouseEventArgs());
@@ -562,8 +551,8 @@ public sealed class SetupWizardComponentTests : BunitContext
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
 
         // Test 1: Standard key > 24 chars
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv", "pub", "123456789012345678901234567890"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("123456789012345678901234567890");
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
         await cut.Find("button.btn-primary").ClickAsync(new MouseEventArgs());
@@ -611,8 +600,8 @@ public sealed class SetupWizardComponentTests : BunitContext
         // WHY:  Completes first-launch wizard and enables immediate administrative access.
         // HOW:  Configures CompleteInitialSetupAsync and GenerateBearerToken, clicks Initialize, and verifies session.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv", "pub", "pub-b64-ed25519-valid-key=="));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64-ed25519-valid-key==");
 
         _authMock.Setup(m => m.CompleteInitialSetupAsync("administrator", "pub-b64-ed25519-valid-key==", KeyAlgorithm.Ed25519, AccessGate.ApiWeb))
             .ReturnsAsync(_masterAdmin);
@@ -650,8 +639,8 @@ public sealed class SetupWizardComponentTests : BunitContext
         // WHY:  Setup completion in the database must not be blocked by browser storage failure.
         // HOW:  Configures weaverSetSession to throw, clicks Initialize, and asserts navigation.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv", "pub", "pub-b64-ed25519-valid-key=="));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64-ed25519-valid-key==");
 
         _authMock.Setup(m => m.CompleteInitialSetupAsync("administrator", "pub-b64-ed25519-valid-key==", KeyAlgorithm.Ed25519, AccessGate.ApiWeb))
             .ReturnsAsync(_masterAdmin);
@@ -728,8 +717,8 @@ public sealed class SetupWizardComponentTests : BunitContext
         // WHY:  Database integrity violations or IO errors must be displayed to the operator.
         // HOW:  Configures CompleteInitialSetupAsync to throw and asserts alert message.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
-        JSInterop.Setup<GeneratedKeyBundle>("weaverGenerateKeyBundle", _ => true)
-            .SetResult(CreateBundle("priv", "pub", "pub-b64"));
+        JSInterop.Setup<string>("weaverPrepareRegistration", _ => true)
+            .SetResult("pub-b64");
 
         _authMock.Setup(m => m.CompleteInitialSetupAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<KeyAlgorithm>(), It.IsAny<AccessGate>()))
             .Throws(new InvalidOperationException("Master administrator conflict."));
@@ -756,7 +745,7 @@ public sealed class SetupWizardComponentTests : BunitContext
     {
         // WHAT: Tests null bundle defensive checks in DownloadPrivateKey and CopyPrivateKey.
         // WHY:  Invoking download or copy handlers before key generation must be safe no-ops.
-        // HOW:  Uses reflection to invoke DownloadPrivateKey and CopyPrivateKey when _generatedBundle is null.
+        // HOW:  Uses reflection to invoke DownloadPrivateKey and CopyPrivateKey when _generatedPublicKey is null.
         _authMock.Setup(m => m.IsSetupRequiredAsync()).ReturnsAsync(true);
 
         IRenderedComponent<SetupWizard> cut = Render<SetupWizard>();
@@ -772,7 +761,7 @@ public sealed class SetupWizardComponentTests : BunitContext
         Task copyTask = (Task)copyMethod.Invoke(instance, null)!;
         await copyTask;
 
-        // Also test FinalizeSetup defensive branch when _keyOption is 0 and _generatedBundle is null
+        // Also test FinalizeSetup defensive branch when _keyOption is 0 and _generatedPublicKey is null
         MethodInfo? finalizeMethod = typeof(SetupWizard).GetMethod("FinalizeSetup", BindingFlags.NonPublic | BindingFlags.Instance);
         Assert.NotNull(finalizeMethod);
         Task finalizeTask = (Task)finalizeMethod.Invoke(instance, null)!;
