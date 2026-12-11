@@ -10,7 +10,7 @@ namespace NanoWeaverHrt.Federation;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <strong>What is this:</strong> A strongly-typed request containing target trajectory filename, peer node ID, and signing key material.
+/// <strong>What is this:</strong> The caller selects a local trajectory file. The node supplies its publishing identity and signs the manifest with its own key.
 /// </para>
 /// <para>
 /// <strong>Why this design:</strong> Enables verifiable P2P trajectory distribution across sovereign research nodes.
@@ -27,35 +27,11 @@ public sealed record FederationBuildManifestRequest : IExamplesProvider<Federati
     public string TrajectoryFileName { get; init; } = string.Empty;
 
     /// <summary>
-    /// Identifier of the publishing peer node.
-    /// </summary>
-    [Description("Identifier of the publishing peer node.")]
-    [JsonPropertyName("nodeId")]
-    public string NodeId { get; init; } = string.Empty;
-
-    /// <summary>
-    /// Base64-encoded private key for manifest signature generation.
-    /// </summary>
-    [Description("Base64-encoded private key for manifest signature generation.")]
-    [JsonPropertyName("privateKeyBase64")]
-    public string PrivateKeyBase64 { get; init; } = string.Empty;
-
-    /// <summary>
-    /// Cryptographic signature algorithm (default Ed25519).
-    /// </summary>
-    [Description("Cryptographic signature algorithm (default Ed25519).")]
-    [JsonPropertyName("algorithm")]
-    public string Algorithm { get; init; } = "Ed25519";
-
-    /// <summary>
     /// Generates a representative example instance of <see cref="FederationBuildManifestRequest"/> for OpenAPI documentation.
     /// </summary>
     /// <returns>A populated request example.</returns>
     public FederationBuildManifestRequest GetExamples() => new()
     {
-        TrajectoryFileName = "dna_nanotube_sample.xyz",
-        NodeId = "node-alpha-01",
-        PrivateKeyBase64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        Algorithm = "Ed25519"
+        TrajectoryFileName = "geometry.xyz"
     };
 }

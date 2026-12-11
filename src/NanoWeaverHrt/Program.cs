@@ -4159,7 +4159,7 @@ public class Program
         .WithName("BuildFederationManifest")
         .WithTags("Federation")
         .WithSummary("Builds a cryptographically signed federation manifest for a trajectory file.")
-        .WithDescription("Computes chunk merkle tree and signs manifest.")
+        .WithDescription("Computes the chunk Merkle tree and signs the manifest with the publishing node’s local key.")
         .Produces<TrajectoryFederationManifest>(StatusCodes.Status200OK)
         .Produces<SecureProblemDetails>(StatusCodes.Status404NotFound)
         .Produces<SecureProblemDetails>(StatusCodes.Status400BadRequest);
