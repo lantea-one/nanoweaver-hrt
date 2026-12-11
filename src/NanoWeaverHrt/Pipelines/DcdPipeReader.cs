@@ -31,11 +31,6 @@ public sealed class DcdPipeReader : ITrajectoryParser
     /// <inheritdoc/>
     public string FormatName => "DCD";
 
-    /// <summary>
-    /// Magic 4-character signature marking a valid DCD trajectory ("CORD").
-    /// </summary>
-    private static readonly byte[] DcdSignature = "CORD"u8.ToArray();
-
     /// <inheritdoc/>
     public async Task ParseAsync(
         PipeReader reader,
@@ -46,7 +41,8 @@ public sealed class DcdPipeReader : ITrajectoryParser
         ArgumentNullException.ThrowIfNull(onFrameAvailable);
 
         long frameIndex = 0;
-        int numberOfAtoms = -1;
+        int numberOfAtoms = 0;
+        int declaredFrames = 0;
         bool headerParsed = false;
         bool hasUnitCell = false;
 
@@ -67,23 +63,17 @@ public sealed class DcdPipeReader : ITrajectoryParser
                 // -------------------------------------------------------------
                 if (!headerParsed)
                 {
-                    // DCD Header is typically at least 100-200 bytes. Wait until we have enough bytes.
-                    if (buffer.Length < 104)
-                    {
-                        reader.AdvanceTo(buffer.Start, buffer.End);
-                        if (result.IsCompleted) break;
-                        continue;
-                    }
-
-                    // WHAT: Verifies the DCD "CORD" signature and extracts atom count and unit cell flag.
-                    // WHY:  Confirms the file is a valid DCD stream before proceeding.
-                    // HOW:  Reads Fortran unformatted record sizes and header integer flags.
+                    // WHAT: Keep the entire header available until the last atom-count marker arrives.
+                    // WHY: A nonterminal read can end inside any of the three Fortran records.
+                    // HOW: TryParseHeader advances a local cursor. Only commit its position on success.
                     SequenceReader<byte> seqReader = new(buffer);
-                    if (!TryParseHeader(ref seqReader, out numberOfAtoms, out hasUnitCell))
+                    if (!TryParseHeader(ref seqReader, out numberOfAtoms, out hasUnitCell, out declaredFrames))
                     {
-                        // Needs more data or invalid header
                         reader.AdvanceTo(buffer.Start, buffer.End);
-                        if (result.IsCompleted) break;
+                        if (result.IsCompleted)
+                        {
+                            throw new FormatException("Incomplete DCD header.");
+                        }
                         continue;
                     }
 
@@ -94,7 +84,7 @@ public sealed class DcdPipeReader : ITrajectoryParser
                 // -------------------------------------------------------------
                 // STAGE 2: Parse Consecutive Binary Coordinate Frames
                 // -------------------------------------------------------------
-                while (numberOfAtoms > 0)
+                while (!buffer.IsEmpty)
                 {
                     // Calculate required bytes for a complete frame:
                     // Optional unit cell: 4-byte Fortran marker + 48 bytes (6 doubles) + 4-byte marker = 56 bytes
@@ -133,42 +123,44 @@ public sealed class DcdPipeReader : ITrajectoryParser
                     SequenceReader<byte> frameSeq = new(buffer.Slice(0, framePayloadBytes));
 
                     // Skip unit cell block if present (contains periodic box dimensions)
-                    bool blockValid = true;
                     if (hasUnitCell)
                     {
-                        // Validate unit cell block: leading 48 bytes marker + 48 bytes payload + trailing 48 bytes marker = 56 bytes
                         frameSeq.TryReadLittleEndian(out int ucMarker);
                         frameSeq.Advance(48);
                         frameSeq.TryReadLittleEndian(out int ucTrail);
-                        blockValid = ucMarker == 48 && ucTrail == 48;
+                        if (ucMarker != 48 || ucTrail != 48)
+                        {
+                            throw new FormatException("Expected a DCD unit-cell record containing six doubles.");
+                        }
                     }
 
-                    // WHAT: Reads contiguous floats for X, Y, and Z blocks with strict Fortran marker validation.
-                    // WHY:  DCD stores coordinates grouped by dimension rather than interleaved (x1,x2.. y1,y2.. z1,z2..).
-                    // HOW:  Reads raw bytes directly into rented float arrays and validates leading/trailing record lengths.
-                    if (blockValid && ReadCoordinateBlock(ref frameSeq, rentedX.AsSpan(0, numberOfAtoms)) &&
-                        ReadCoordinateBlock(ref frameSeq, rentedY.AsSpan(0, numberOfAtoms)) &&
-                        ReadCoordinateBlock(ref frameSeq, rentedZ.AsSpan(0, numberOfAtoms)))
-                    {
-                        // WHAT: Interleaves planar coordinate arrays into contiguous AtomCoordinate records using SIMD.
-                        // WHY:  DCD stores coordinates grouped by dimension; downstream consumers require interleaved {x,y,z} points.
-                        // HOW:  Delegates to SimdCoordinateParser.InterleaveCoordinatesSimd to interleave vectorized spans without heap allocations.
-                        SimdCoordinateParser.InterleaveCoordinatesSimd(
-                            rentedX.AsSpan(0, numberOfAtoms),
-                            rentedY.AsSpan(0, numberOfAtoms),
-                            rentedZ.AsSpan(0, numberOfAtoms),
-                            atomBuffer.AsSpan(0, numberOfAtoms));
-
-                        // Emit parsed frame to downstream pipeline
-                        await onFrameAvailable(frameIndex++, atomBuffer.AsSpan(0, numberOfAtoms));
-                    }
+                    // WHAT: Decode three planar coordinate arrays before exposing a frame.
+                    // WHY: A missing or damaged axis would misrepresent every point downstream.
+                    // HOW: Validate each axis record and interleave its floats into pooled coordinates.
+                    ReadCoordinateBlock(ref frameSeq, rentedX.AsSpan(0, numberOfAtoms));
+                    ReadCoordinateBlock(ref frameSeq, rentedY.AsSpan(0, numberOfAtoms));
+                    ReadCoordinateBlock(ref frameSeq, rentedZ.AsSpan(0, numberOfAtoms));
+                    SimdCoordinateParser.InterleaveCoordinatesSimd(
+                        rentedX.AsSpan(0, numberOfAtoms),
+                        rentedY.AsSpan(0, numberOfAtoms),
+                        rentedZ.AsSpan(0, numberOfAtoms),
+                        atomBuffer.AsSpan(0, numberOfAtoms));
+                    await onFrameAvailable(frameIndex++, atomBuffer.AsSpan(0, numberOfAtoms));
 
                     // Advance buffer past this completed frame
                     buffer = buffer.Slice(framePayloadBytes);
                 }
 
+                bool incompleteFrame = !buffer.IsEmpty;
                 reader.AdvanceTo(buffer.Start, buffer.End);
-                if (result.IsCompleted) break;
+                if (result.IsCompleted)
+                {
+                    if (incompleteFrame || (declaredFrames > 0 && frameIndex != declaredFrames))
+                    {
+                        throw new FormatException("DCD coordinate frames are incomplete or disagree with the declared frame count.");
+                    }
+                    break;
+                }
             }
         }
         finally
@@ -187,81 +179,65 @@ public sealed class DcdPipeReader : ITrajectoryParser
     /// <param name="reader">The sequence reader positioned at the start of the stream.</param>
     /// <param name="atomCount">The extracted number of atoms in the trajectory.</param>
     /// <param name="hasUnitCell">True if the trajectory includes periodic box dimensions in each frame.</param>
-    /// <returns>True if the header was successfully parsed; otherwise false.</returns>
-    internal static bool TryParseHeader(ref SequenceReader<byte> reader, out int atomCount, out bool hasUnitCell)
+    /// <param name="declaredFrames">The frame count recorded by the writer, or zero if unspecified.</param>
+    /// <returns>True for a complete header, or false if another read is needed.</returns>
+    /// <remarks>Supports little-endian 32-bit coordinate records with three axes and no fixed atoms.</remarks>
+    private static bool TryParseHeader(ref SequenceReader<byte> reader, out int atomCount, out bool hasUnitCell, out int declaredFrames)
     {
         atomCount = 0;
         hasUnitCell = false;
+        declaredFrames = 0;
 
-        // Fortran record leading 4-byte integer marker
-        if (!reader.TryReadLittleEndian(out int recordLength) || recordLength < 84)
+        // WHAT: Read the first Fortran record, including both size markers.
+        // WHY: Its 84-byte payload contains CORD and twenty control words. X-PLOR stores
+        //      a double timestep across words 9 and 10; only CHARMM uses word 10 as a flag.
+        // HOW: Copy the fixed prefix once, even if it spans multiple input segments.
+        Span<byte> header = stackalloc byte[92];
+        if (!reader.TryCopyTo(header)) return false;
+        reader.Advance(header.Length);
+        if (BinaryPrimitives.ReadInt32LittleEndian(header) != 84 ||
+            !header.Slice(4, 4).SequenceEqual("CORD"u8) ||
+            BinaryPrimitives.ReadInt32LittleEndian(header[88..]) != 84)
         {
-            return false;
+            throw new FormatException("Expected a little-endian 32-bit DCD CORD header.");
         }
-
-        Span<byte> magic = stackalloc byte[4];
-        if (!reader.TryCopyTo(magic)) return false;
-        reader.Advance(4);
-
-        if (!magic.SequenceEqual(DcdSignature))
+        declaredFrames = BinaryPrimitives.ReadInt32LittleEndian(header[8..]);
+        if (declaredFrames < 0)
         {
-            return false;
+            throw new FormatException("Invalid DCD frame count.");
         }
-
-        // Advance through DCD header integer array (20 ints * 4 bytes = 80 bytes)
-        Span<byte> headerInts = stackalloc byte[76];
-        if (!reader.TryCopyTo(headerInts)) return false;
-        reader.Advance(76);
-
-        // Header int index 10 (offset 40) is 1 if unit cell data is present
-        int unitCellFlag = BinaryPrimitives.ReadInt32LittleEndian(headerInts.Slice(36, 4));
-        hasUnitCell = (unitCellFlag == 1);
-
-        // Trailing Fortran record marker
-        if (!reader.TryReadLittleEndian(out int trailingRecord) || trailingRecord != recordLength)
+        bool charmm = BinaryPrimitives.ReadInt32LittleEndian(header[84..]) != 0;
+        if (BinaryPrimitives.ReadInt32LittleEndian(header[40..]) != 0 ||
+            (charmm && BinaryPrimitives.ReadInt32LittleEndian(header[52..]) != 0))
         {
-            return false;
+            throw new FormatException("DCD fixed atoms and fourth coordinate dimensions are unsupported.");
         }
+        hasUnitCell = charmm && BinaryPrimitives.ReadInt32LittleEndian(header[48..]) != 0;
 
-        // Title record
+        // WHAT: Read the title and NATOM records in sequence.
+        // WHY: The title contains a count followed by 80-byte text fields; NATOM sizes each axis.
+        // HOW: Bound the variable record before advancing and check both enclosing lengths.
         if (!reader.TryReadLittleEndian(out int titleLength)) return false;
-
-        // WHAT: Validates title record length and ensures complete header data is buffered.
-        // WHY:  Prevents integer overflow, excessive advances, and partial reads on untrusted DCD files.
-        // HOW:  Validates titleLength bounds, checks Remaining before advancing, and validates markers.
-        if (titleLength < 0 || titleLength > 65536)
+        if (titleLength < 4 || titleLength > 65536)
         {
-            throw new InvalidDataException("Invalid DCD title block length.");
+            throw new FormatException("Invalid DCD title block length.");
         }
-
-        if (reader.Remaining < (long)titleLength + 16)
+        if (reader.Remaining < (long)titleLength + 16) return false;
+        reader.TryReadLittleEndian(out int titleCount);
+        if (4L + 80L * titleCount != titleLength)
         {
-            return false;
+            throw new FormatException("The DCD title count and record length disagree.");
         }
-
-        reader.Advance(titleLength);
-
-        _ = reader.TryReadLittleEndian(out int trailingTitleMarker);
-        if (trailingTitleMarker != titleLength)
+        reader.Advance(titleLength - 4);
+        reader.TryReadLittleEndian(out int trailingTitle);
+        reader.TryReadLittleEndian(out int leadingAtomCount);
+        reader.TryReadLittleEndian(out atomCount);
+        reader.TryReadLittleEndian(out int trailingAtomCount);
+        if (trailingTitle != titleLength || leadingAtomCount != 4 || trailingAtomCount != 4 ||
+            !TrajectoryFrameBuffer.IsPlausibleAtomCount(atomCount))
         {
-            throw new InvalidDataException("Mismatched DCD title block trailing Fortran marker.");
+            throw new FormatException("Invalid DCD title or atom-count record.");
         }
-
-        // WHAT: Reads the atom count record and rejects any count outside the plausible per-frame range.
-        // WHY:  This integer is the only thing that sizes the four coordinate buffers, and it comes from an
-        //       untrusted file (finding H4). Treating an implausible count as an invalid header means the reader
-        //       reserves nothing and emits no frames, which is the existing behaviour for a count of zero or less.
-        // HOW:  TrajectoryFrameBuffer.IsPlausibleAtomCount applies the documented MaxAtomsPerFrame ceiling.
-        _ = reader.TryReadLittleEndian(out int natomRecordLength);
-        if (natomRecordLength != 4) return false;
-        _ = reader.TryReadLittleEndian(out atomCount);
-        if (!TrajectoryFrameBuffer.IsPlausibleAtomCount(atomCount)) return false;
-        _ = reader.TryReadLittleEndian(out int trailingNatomMarker);
-        if (trailingNatomMarker != 4)
-        {
-            throw new InvalidDataException("Mismatched DCD atom-count block trailing Fortran marker.");
-        }
-
         return true;
     }
 
@@ -270,14 +246,14 @@ public sealed class DcdPipeReader : ITrajectoryParser
     /// </summary>
     /// <param name="reader">The sequence reader positioned at the Fortran record marker.</param>
     /// <param name="destination">The destination span to populate with floats.</param>
-    /// <returns>True if the coordinate block was successfully read and validated; otherwise false.</returns>
-    private static bool ReadCoordinateBlock(ref SequenceReader<byte> reader, Span<float> destination)
+    /// <remarks>The caller buffers a full frame before decoding its axes.</remarks>
+    private static void ReadCoordinateBlock(ref SequenceReader<byte> reader, Span<float> destination)
     {
         // Read leading Fortran block size marker (4 bytes)
         reader.TryReadLittleEndian(out int blockMarker);
         if (blockMarker != destination.Length * 4)
         {
-            return false;
+            throw new FormatException("Unexpected DCD coordinate record size.");
         }
 
         // WHAT: Reads raw float bytes into destination span.
@@ -293,9 +269,7 @@ public sealed class DcdPipeReader : ITrajectoryParser
         reader.TryReadLittleEndian(out int trailingMarker);
         if (trailingMarker != blockMarker)
         {
-            return false;
+            throw new FormatException("Mismatched DCD coordinate record markers.");
         }
-
-        return true;
     }
 }

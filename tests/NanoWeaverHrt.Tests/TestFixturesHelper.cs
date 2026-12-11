@@ -174,13 +174,13 @@ ITEM: ATOMS id type x y z
             // 1. Header Record (84 bytes payload)
             writer.Write(84);
             writer.Write("CORD"u8.ToArray());
-            byte[] dummyHeaderInts = new byte[76];
+            byte[] dummyHeaderInts = new byte[80];
             writer.Write(dummyHeaderInts);
             writer.Write(84);
 
             // 2. Title Record
             writer.Write(4);
-            writer.Write("TEST"u8.ToArray());
+            writer.Write(0);
             writer.Write(4);
 
             // 3. NATOM Record
