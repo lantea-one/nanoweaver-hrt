@@ -142,28 +142,25 @@ Add those four `export` lines to your shell profile to make the behaviour perman
 
 ### Node key material (generated on first launch)
 
-Nothing to configure. The first time the parser starts it generates persistent 256-bit node secrets of its own and stores them in `./simulations/shared-data/node-keys/`:
+The default Compose stack mounts the host directory `./simulations/node-keys/` at `/workspace/node-keys/` in the parser container. The simulation container has no mount for that directory. The host path is relative to the Compose project. Grant the configured parser UID and GID access, and restrict the directory to its owner.
 
-| File | Protects | If you lose it |
-| :--- | :--- | :--- |
-| `token_signing.key` | Seals login tokens so they cannot be forged | Everybody is signed out and signs in again |
-| `phi_master.key` | Encrypts patient profile data at rest | Patient data already encrypted with it is unrecoverable |
-| `dataset_signing_ed25519.key` | Signs exported dataset provenance manifests with Ed25519 (`POST /api/datasets/export`) | A new key is generated on next start; bundles signed by the old key return `403 Forbidden` on import here and on peers unless the old public key is registered in `weaver_peer_keys` |
+For a native process, check `Security:NodeKeysDirectory` first, then `WEAVER_NODE_KEYS_DIR`. If neither specifies a path and you set `TRAJECTORY_INCOMING_DIR`, the node uses `node-keys/` beneath that incoming directory. Otherwise it uses `simulations/node-keys/` under the process's working directory. Determine the effective path before configuring your backups.
 
-Both files are written with mode `0600` (readable by the account that runs the container and nobody else), are 32 bytes long, and are git-ignored twice over, so they can never be committed. They are generated with the operating system's cryptographic random number generator, which means **every node's keys are unique to that node** — no key ships in the source code.
+With default secret settings the node generates the following 32-byte files as their services initialize. On Unix the files use mode `0600`.
 
-> **Back these up.** `./simulations/shared-data/node-keys` must be part of your backup set, with permissions preserved (`cp -a`). A backup of the database without the key file cannot be decrypted, by design.
+| File | What it protects |
+| --- | --- |
+| `token_signing.key` | Signs session tokens. A new key invalidates tokens signed with the old one. |
+| `phi_master.key` | Protects encrypted profile fields and persisted subject keys. Existing ciphertext needs its original key. |
+| `node_signing_mldsa65.key` | Preserves the node's audit-signing identity across restarts. |
+| `dataset_signing_ed25519.key` | Preserves the signing identity that peers trust for dataset and federation manifests. |
+| `pseudonymization-hmac.key` | Preserves stable subject pseudonyms across restarts. |
 
-> **Do not delete them to "reset" something.** Removing `token_signing.key` only invalidates existing sessions, but removing `phi_master.key` permanently destroys the ability to read patient data that was encrypted with it. A truncated, over-long or unreadable key file is treated as a hard error: the service refuses to start rather than quietly generating a replacement that could not decrypt anything.
+**Back up the complete directory together with a consistent database backup.** Include `subject_erasures.journal` when present. It records subject-key erasures outside the database. Preserve the latest erasure history when recovering an older database. If your deployment supplies secrets through configuration, include those values in your secret manager's recovery plan. Encrypt the backups and preserve ownership and file modes. For a filesystem copy of SQLite, stop writers first or use SQLite's online backup facility. Database servers should use their native consistent backup mechanism.
 
-> **Upgrading from an earlier release.** Tokens issued before the upgrade stop being accepted and the browser simply returns to the sign-in page — the API answers such a token with a plain `401 Unauthorized`. Patient profile data encrypted by an earlier release is migrated automatically on the first start after the upgrade: it is read with the old key one last time and rewritten with this node's own key. No operator ever handles a secret and nothing is lost.
+**Verify a restore on an isolated node.** Restore the database, complete key directory and configured secrets before starting the service. Use a disposable test identity to sign in. Verify the pre-backup audit ledger, compare its signing key ID, and decrypt a pre-backup synthetic record that is still entitled to recovery. Confirm erased records remain inaccessible. Starting with an empty key directory can generate a new identity.
 
-> **Running more than one replica.** A token signed by one node is rejected by every other node, because each node has its own key. If you run several `trajectory-parser` replicas behind a load balancer, either point `./simulations/shared-data/node-keys` at shared storage on every replica (the first node to start creates the files, the others read them, and a simultaneous cold start is safe), or set `WEAVER_TOKEN_SIGNING_KEY` to the same Base64-encoded 32 bytes everywhere (`openssl rand -base64 32`), sourced from your orchestrator's secret store. `phi_master.key` must be shared the same way if more than one node writes patient profile data, otherwise node B cannot read what node A encrypted.
-
-To keep the keys on a mount that the simulation and database containers cannot see at all, create the directory yourself first and switch the parser over — `docker-compose.yml` carries the two commented lines and the reason the manual step is required:
-```bash
-mkdir -p ./simulations/node-keys && chmod 700 ./simulations/node-keys
-```
+If multiple parser replicas serve one logical node, all replicas need its key material and erasure history. An explicit token-signing override alone only shares the token-signing secret.
 
 ### Scenario A: Default Deployment (Intel iGPU or CPU Fallback)
 This configuration passes through `/dev/dri` for Intel integrated graphics or falls back cleanly to multi-threaded CPU execution:
