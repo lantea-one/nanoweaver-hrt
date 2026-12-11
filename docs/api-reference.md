@@ -2397,7 +2397,7 @@ Lists all active P2P swarm federation peers registered in the `IPeerKeyRegistry`
 ---
 
 ### `POST /api/federation/manifests/build`
-Builds a cryptographic dataset federation manifest (`TrajectoryFederationManifest`) for a target simulation dataset, computed via chunk Merkle tree and signed via local node asymmetric identity (`INodeSecretStore`).
+Builds a signed `TrajectoryFederationManifest` for a local trajectory file. The caller supplies the filename. The publishing node computes the chunk Merkle tree and signs it with its persisted identity.
 
 * **Method**: `POST`
 * **Role Requirement**: `Administrator` or `Researcher`

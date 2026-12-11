@@ -1289,6 +1289,16 @@ public sealed class ApiRoleGatingAndDisclosureTests : IClassFixture<WebApplicati
         var (adminToken, _, _) = await ProvisionRoleTokensAsync();
         using HttpClient client = CreateClientWithToken(adminToken);
 
+        // WHAT: Read the manifest build contract served to external clients.
+        // WHY: Signing credentials belong to the publishing node.
+        // HOW: Check the documented properties and serialized example against the filename-only request.
+        JsonElement spec = await client.GetFromJsonAsync<JsonElement>("/swagger/v1/swagger.json");
+        JsonElement properties = spec.GetProperty("components").GetProperty("schemas")
+            .GetProperty(nameof(FederationBuildManifestRequest)).GetProperty("properties");
+        Assert.Equal("trajectoryFileName", Assert.Single(properties.EnumerateObject()).Name);
+        JsonElement example = JsonSerializer.SerializeToElement(new FederationBuildManifestRequest().GetExamples());
+        Assert.Equal("trajectoryFileName", Assert.Single(example.EnumerateObject()).Name);
+
         // 1. Get active peers
         var peersResponse = await client.GetAsync("/api/federation/peers");
         Assert.Equal(HttpStatusCode.OK, peersResponse.StatusCode);
@@ -1305,17 +1315,17 @@ public sealed class ApiRoleGatingAndDisclosureTests : IClassFixture<WebApplicati
         try
         {
             // 2a. Build manifest with missing.xyz -> 404 (covering line 4231)
-            var missingBuildReq = new { TrajectoryFileName = "missing.xyz", NodeId = "node-1", PrivateKeyBase64 = "dGVzdA==", Algorithm = "Ed25519" };
+            var missingBuildReq = new { TrajectoryFileName = "missing.xyz" };
             var missingBuildRes = await client.PostAsJsonAsync("/api/federation/manifests/build", missingBuildReq);
             Assert.Equal(HttpStatusCode.NotFound, missingBuildRes.StatusCode);
 
             // 2b. Build manifest with traversal path -> 400 (covering lines 4233-4235)
-            var traversalBuildReq = new { TrajectoryFileName = "../traversal.xyz", NodeId = "node-1", PrivateKeyBase64 = "dGVzdA==", Algorithm = "Ed25519" };
+            var traversalBuildReq = new { TrajectoryFileName = "../traversal.xyz" };
             var traversalBuildRes = await client.PostAsJsonAsync("/api/federation/manifests/build", traversalBuildReq);
             Assert.Equal(HttpStatusCode.BadRequest, traversalBuildRes.StatusCode);
 
             // 2c. Build manifest with valid temp file -> 200 OK (covering line 4227)
-            var validBuildReq = new { TrajectoryFileName = tempFileName, NodeId = "node-1", PrivateKeyBase64 = "dGVzdA==", Algorithm = "Ed25519" };
+            var validBuildReq = new { TrajectoryFileName = tempFileName };
             var validBuildRes = await client.PostAsJsonAsync("/api/federation/manifests/build", validBuildReq);
             Assert.Equal(HttpStatusCode.OK, validBuildRes.StatusCode);
 
